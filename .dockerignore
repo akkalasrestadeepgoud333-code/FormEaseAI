@@ -1,0 +1,10 @@
+.git
+node_modules
+dist
+android
+*.log
+*.local
+.env
+backend/data
+__pycache__
+*.py[cod]

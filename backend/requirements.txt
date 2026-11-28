@@ -1,0 +1,11 @@
+fastapi==0.165.0
+uvicorn==0.54.0
+python-multipart==0.0.34
+cactus-compute==4.2.7
+av==18.1.1
+numpy>=2
+rapidocr_onnxruntime==1.2.3
+opencv-python==5.1.0.95
+shapely==2.2.0
+pyclipper==1.4.0
+reportlab>=4

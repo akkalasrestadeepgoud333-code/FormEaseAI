@@ -1,0 +1,13 @@
+{
+  "model_name": "Shruti Hindi",
+  "model_type": "whistle",
+  "format": "cactus",
+  "weights": "shruti.cact",
+  "language": [
+    "hi",
+    "en"
+  ],
+  "license": "apache-2.0",
+  "source": "https://udgamlabs.com/models/shruti",
+  "_note": "Small metadata file. Hugging Face counts a download each time this file is fetched; it holds no weights."
+}

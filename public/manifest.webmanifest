@@ -1,0 +1,56 @@
+{
+  "name": "FormEase AI",
+  "short_name": "FormEase",
+  "description": "Local multilingual paperwork assistant for applications, forms and documents.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f7f7f4",
+  "theme_color": "#4338ca",
+  "lang": "en-IN",
+  "dir": "ltr",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "AI Assistant",
+      "short_name": "Assistant",
+      "url": "/assistant"
+    },
+    {
+      "name": "Form Workspace",
+      "short_name": "Forms",
+      "url": "/forms"
+    },
+    {
+      "name": "Recovery Lab",
+      "short_name": "Recovery",
+      "url": "/recovery"
+    }
+  ]
+}
