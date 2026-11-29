@@ -1,9 +1,3 @@
----
-title: FormEase AI
-sdk: docker
-app_port: 7860
----
-
 # FormEase AI
 
 Multilingual application-assistance application in English, Telugu and Hindi. All inference is local and the budget is zero: no paid APIs, paid hosting or paid models.
@@ -92,7 +86,9 @@ The Vite dev server proxies `/api` to the backend, so auth cookies work same-ori
 
 ## Android mobile app
 
-The Android app is a Capacitor wrapper around this React UI. It keeps inference local on your computer and talks to the FastAPI backend over the same Wi-Fi; it does not use a cloud service and does not run Ollama or the Python models on the phone.
+The Android app is a Capacitor wrapper around this React UI. It can talk to a backend on your computer over Wi-Fi, or load a deployed HTTPS backend so the phone works anywhere without your computer. Ollama and the Python models do not run on the phone.
+
+### Local computer backend
 
 Start the backend so the phone can reach it:
 
@@ -115,21 +111,39 @@ Microphone and camera permissions are requested by the app. Local STT remains on
 
 The PWA/USB path still works as a fallback. Use `adb reverse tcp:5173 tcp:5173` and open `http://localhost:5173` on the phone if you do not want to install the APK.
 
-## Public free cloud deployment
+### Deployed backend APK
 
-GitHub stores source code; it does not run the app. For a public URL without keeping your computer on, this project includes a single Docker image that serves the built React UI and the FastAPI backend together, starts Ollama inside the container, and pulls `llama3.2:3b` and `qwen2.5:3b` at startup.
+To build an APK that opens a deployed backend directly, set `FORMEASE_SERVER_URL` before building:
 
-Use a free Hugging Face Space with the Docker SDK:
+```bash
+FORMEASE_SERVER_URL=https://your-backend.example npm run mobile:apk
+```
 
-1. Create a Space and choose **Docker** as the SDK.
-2. In the Space settings, add a Trusted Publisher: provider **GitHub Actions**, repository `akkalasrestadeepgoud333-code/FormEaseAI`, branch `main`, workflow `deploy-huggingface.yml`.
-3. In the GitHub repository, add a repository **variable** (not a secret) `HF_SPACE_REPO` = `username/space-name`.
-4. Set the Space environment variable `FORMEASE_SECURE_COOKIES=1` so the Android app can stay signed in over HTTPS.
-5. Push to the `main` branch. `.github/workflows/deploy-huggingface.yml` publishes keylessly with OIDC; no `HF_TOKEN` is stored.
-6. Open the Space URL. The first boot can take several minutes while models download.
-7. In the installed Android app, open **Mobile app**, enter the Space URL, tap **Test connection**, then **Save and restart**. The phone no longer needs your PC.
+Windows PowerShell:
 
-Free cloud limits matter: the Space sleeps after inactivity, the first request after waking is slow, and the filesystem is not persistent, so SQLite data and generated drafts can reset after a restart. This is suitable for a portfolio/demo deployment, not a production service holding real personal documents. The local desktop and Android paths remain the private, local-only options.
+```powershell
+$env:FORMEASE_SERVER_URL = "https://your-backend.example"; npm run mobile:apk
+```
+
+The app then loads the deployed URL as its WebView origin. Auth cookies are same-origin, so no extra API address needs to be saved in the **Mobile app** page.
+
+## Public deployment without secrets
+
+Hugging Face Docker Spaces require a paid plan, so this project uses an Oracle Cloud Always Free ARM VM instead. It runs the same Docker image with the built React UI, FastAPI, Ollama and a persistent SQLite volume. No `HF_TOKEN`, GitHub secret or paid model API is needed.
+
+1. Create an Oracle Cloud Free Tier account and launch a `VM.Standard.A1.Flex` instance with `2 OCPUs` and `12 GB` memory using Ubuntu 24.04 ARM64.
+2. In the VCN ingress rules, open TCP `80` and `443` from `0.0.0.0/0`.
+3. SSH into the VM and run the setup script with the VM's public IP:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/akkalasrestadeepgoud333-code/FormEaseAI/main/scripts/oracle-vm-setup.sh | bash -s -- <PUBLIC_IP>
+```
+
+4. Open `https://<PUBLIC_IP>.sslip.io`. The first boot can take several minutes while Ollama models download.
+5. Build the phone app with `FORMEASE_SERVER_URL=https://<PUBLIC_IP>.sslip.io npm run mobile:apk`, then install the APK.
+6. The app now opens the HTTPS URL directly, so auth cookies are same-origin and the phone works anywhere without your computer.
+
+SQLite data is persisted in `/opt/formeaseai/backend/data` on the VM. Oracle's current Always Free A1 allowance is `2 OCPUs` and `12 GB` memory, and idle VMs can be reclaimed, so keep the instance active and within those limits. `.github/workflows/deploy-huggingface.yml` is manual-only and only for users with a paid Hugging Face plan; it is not part of the free path.
 
 ## Main API
 
