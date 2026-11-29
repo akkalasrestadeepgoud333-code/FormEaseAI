@@ -1,4 +1,5 @@
 const API_BASE_KEY = 'formease_api_base'
+const CLOUD_API_BASE = 'https://formeaseai.callora-relay-prototype.workers.dev'
 
 function normalize(value: string) {
   const trimmed = value.trim().replace(/\/+$/, '')
@@ -23,7 +24,12 @@ function storedBase() {
   }
 }
 
-export const API_BASE = normalize(storedBase() || environmentBase() || '')
+function effectiveBase() {
+  if (window.location.protocol === 'https:') return CLOUD_API_BASE
+  return storedBase() || environmentBase() || CLOUD_API_BASE
+}
+
+export const API_BASE = normalize(effectiveBase())
 
 export function getApiBase() {
   return API_BASE

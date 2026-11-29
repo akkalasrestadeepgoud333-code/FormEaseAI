@@ -1,4 +1,5 @@
 import { API_BASE } from './api'
+import { recognizeImage } from './ocr'
 
 export type FormField = {
   id: string
@@ -32,20 +33,149 @@ export type FormAnalysis = {
   source_url: string
 }
 
-const PENDING_FORM_KEY = 'formease_pending_form_analysis'
+const PENDING_FORM_KEY = 'formease_pending_form_analysis_v2'
 const PENDING_FORM_EVENT = 'formease-pending-form'
 let pendingForm: FormAnalysis | null = null
 
 const FORM_START_MARKERS: Record<string, string[]> = {
-  'learner-licence': ['learner', 'lern', 'lerrn', 'licence', 'license', 'driving licence', 'driving license', 'లెర్నర్', 'డ్రైవింగ్', 'లైసెన్స్', 'लर्नर', 'ड्राइविंग', 'लाइसेंस'],
+  'learning-driving-licence': ['learning driving licence', 'learner licence', 'learner license', 'lern', 'lerrn', 'licence', 'license', 'driving licence', 'driving license', 'లెర్నర్', 'డ్రైవింగ్', 'లైసెన్స్', 'लर्नर', 'ड्राइविंग', 'लाइसेंस'],
   passport: ['passport', 'పాస్\u200cపోర్ట్', 'पासपोर्ट'],
-  'aadhaar-update': ['aadhaar', 'uidai', 'ఆధార్', 'आधार'],
-  'gst-registration': ['gst', 'జీఎస్టీ', 'जीएसटी'],
+  'aadhaar-card': ['aadhaar', 'uidai', 'aadhaar card', 'ఆధార్', 'आधार'],
+  scholarship: ['scholarship', 'స్కాలర్\u200cషిప్', 'छात्रवृत्ति'],
+  'bank-account': ['bank account', 'savings account', 'బ్యాంక్ ఖాతా', 'बैंक खाता'],
+  'pan-card': ['pan card', 'pan application', 'pan number', 'permanent account number', 'ప్యాన్ కార్డ్', 'పాన్ కార్డ్', 'పాన్', 'पैन कार्ड', 'पैन', 'पान कार्ड'],
+  'gst-registration': ['gst', 'gst registration', 'జీఎస్టీ', 'जीएसटी'],
 }
 
-const FORM_START_VERBS = ['fill', 'complete', 'start', 'begin', 'apply', 'need', 'want', 'నింప', 'భర', 'शुरू', 'आवेदन']
+const FORM_START_VERBS = [
+  'fill',
+  'complete',
+  'start',
+  'begin',
+  'apply for',
+  'apply',
+  'need a',
+  'need to',
+  'want a',
+  'want to',
+  'want learner',
+  'need learner',
+  'want licence',
+  'need licence',
+  'want license',
+  'need license',
+  'need for',
+  'needed for',
+  'fields do i need',
+  'documents required',
+  'documents needed',
+  'what documents',
+  'required documents',
+  'requirements for',
+  'help me',
+  'guide me',
+  'నింప',
+  'భర',
+  'హెల్ప్',
+  'చూపించు',
+  'शुरू',
+  'आवेदन',
+  'भर',
+  'मदद',
+  'दिखाओ',
+]
+
+const EXACT_GENERAL_CHAT = /^(hi|hey|hello|what'?s up|whats up|sup|how'?s it going|thanks|thank you|ok|okay|good morning|good afternoon|good evening|bye|goodbye)[.!?\s]*$/i
+
+const GENERAL_CHAT_MARKERS = [
+  'general conversation',
+  'general chat',
+  'just chat',
+  'normal conversation',
+  'small talk',
+  'how are you',
+  'who are you',
+  'what can you do',
+  'tell me about yourself',
+  'tell me a joke',
+  'stop form',
+  'cancel form',
+  'exit form',
+  'leave form',
+  'forget form',
+  'not now',
+  'always talking',
+  'stop talking',
+  'just answer',
+  'answer my question',
+  'answer simply',
+  'not answering',
+  'why the hell',
+  'you are always',
+  "you're always",
+  'do you know my name',
+  'what is my name',
+  "what's my name",
+  'tell me my name',
+  'what did i say',
+  'what was my last',
+  'repeat that',
+  'what do you know about me',
+  'సాధారణ సంభాషణ',
+  'సాధారణ చాట్',
+  'ఎలా ఉన్నారు',
+  'మీరు ఎవరు',
+  'ధన్యవాదాలు',
+  'ఎప్పుడూ చెబుతున్నారు',
+  'సమాధానం చెప్పు',
+  'నా పేరు తెలుసా',
+  'నా పేరు ఏమిటి',
+  'మీరు నన్ను గుర్తుంచుకుంటారా',
+  'ఫారమ్ ఆపు',
+  'ఫారమ్ రద్దు',
+  'सामान्य बातचीत',
+  'सामान्य चैट',
+  'आप कैसे हैं',
+  'आप कौन हैं',
+  'धन्यवाद',
+  'हमेशा बोल',
+  'जवाब दो',
+  'मेरा नाम क्या है',
+  'मुझे पहचानते हो',
+  'फ़ॉर्म बंद',
+  'फॉर्म रद्द',
+]
+
+const FORM_EXIT_MARKERS = [
+  'stop form',
+  'cancel form',
+  'exit form',
+  'leave form',
+  'forget form',
+  'not now',
+  'stop talking about',
+  'ఫారమ్ ఆపు',
+  'ఫారమ్ రద్దు',
+  'फ़ॉर्म बंद',
+  'फॉर्म रद्द',
+  'ab form',
+  'abb form',
+]
+
+export function isGeneralConversation(text: string): boolean {
+  const value = text.toLowerCase().trim()
+  if (!value) return false
+  if (EXACT_GENERAL_CHAT.test(value)) return true
+  return GENERAL_CHAT_MARKERS.some((marker) => value.includes(marker))
+}
+
+export function isFormExitRequest(text: string): boolean {
+  const value = text.toLowerCase()
+  return FORM_EXIT_MARKERS.some((marker) => value.includes(marker))
+}
 
 export function detectFormStartKey(text: string): string | null {
+  if (isGeneralConversation(text)) return null
   const value = text.toLowerCase()
   if (!FORM_START_VERBS.some((marker) => value.includes(marker))) return null
   for (const [key, markers] of Object.entries(FORM_START_MARKERS)) {
@@ -154,10 +284,15 @@ export async function analyzeForm(input: {
   file?: File | null
   text?: string
 }): Promise<FormAnalysis> {
+  let text = input.text
+  if (input.file && !text?.trim()) {
+    const ocr = await recognizeImage(input.file, input.language)
+    text = ocr.text
+  }
   const body = new FormData()
   body.append('language', input.language)
   if (input.formKey) body.append('form_key', input.formKey)
-  if (input.text) body.append('text', input.text)
+  if (text?.trim()) body.append('text', text)
   if (input.file) body.append('file', input.file)
 
   const response = await fetch(`${API_BASE}/api/forms/analyze`, { method: 'POST', credentials: 'include', body })

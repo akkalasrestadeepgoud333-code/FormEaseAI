@@ -1,5 +1,6 @@
 import { API_BASE } from './api'
 import type { Language } from './assistant'
+import { recognizeImage } from './ocr'
 
 export type DraftState = 'editing' | 'saving' | 'draft saved' | 'incomplete' | 'ready' | 'submitted'
 
@@ -432,9 +433,12 @@ export function routeOcr(input: { text: string; language: Language }): Promise<O
 }
 
 export async function routeOcrImage(file: File, language: Language): Promise<OcrRoute> {
+  const ocr = await recognizeImage(file, language)
   const form = new FormData()
   form.append('file', file)
   form.append('language', language)
+  form.append('text', ocr.text)
+  form.append('boxes', JSON.stringify(ocr.boxes))
   const response = await fetch(`${API_BASE}/api/recovery/ocr/router/image`, {
     method: 'POST',
     credentials: 'include',

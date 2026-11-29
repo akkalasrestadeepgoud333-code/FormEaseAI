@@ -70,7 +70,7 @@ export function FloatingVoiceAgent() {
       {open && (
         <section
           aria-label={ui.title}
-          className="flex max-h-[min(76vh,40rem)] w-[min(92vw,25rem)] flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl"
+          className="flex max-h-[min(88vh,48rem)] w-[min(96vw,34rem)] flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl"
         >
           <div className="flex items-start justify-between gap-3 border-b border-line bg-canvas p-4">
             <div className="flex items-start gap-2">
@@ -157,7 +157,8 @@ export function FloatingVoiceAgent() {
                   className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`max-w-[92%] rounded-2xl px-3 py-2 text-xs leading-5 ${
+                    lang={message.language}
+                    className={`max-w-full break-words [overflow-wrap:anywhere] rounded-2xl px-3 py-2 text-sm leading-6 ${
                       message.role === 'user'
                         ? 'rounded-br-sm bg-brand text-white'
                         : 'rounded-bl-sm border border-line bg-canvas text-ink'
@@ -165,7 +166,7 @@ export function FloatingVoiceAgent() {
                   >
                     {message.text}
                     {message.role === 'assistant' && message.reply?.model && (
-                      <span className="mt-1 block text-[10px] text-muted">Local model: {message.reply.model}</span>
+                      <span className="mt-1 block text-[10px] text-muted">Model: {message.reply.model}</span>
                     )}
                     {message.role === 'assistant' && message.intent === 'field_update' && (
                       <span className="mt-1 flex items-center gap-1 text-[10px] text-success">

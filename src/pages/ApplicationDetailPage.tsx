@@ -1,14 +1,30 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AlertTriangle, ArrowLeft, CheckCircle2, Circle, ExternalLink, FileText, Sparkles } from 'lucide-react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { getApplication } from '../data/applications'
+import { getFormTemplates, type FormTemplate } from '../lib/forms'
+import { useLanguage } from '../lib/languageContext'
 
 export function ApplicationDetailPage() {
   const { id } = useParams()
   const navigate = useNavigate()
   const application = getApplication(id)
+  const { language } = useLanguage()
   const [owned, setOwned] = useState<string[]>([])
   const [completed, setCompleted] = useState<string[]>([])
+  const [template, setTemplate] = useState<FormTemplate | null>(null)
+
+  useEffect(() => {
+    let active = true
+    getFormTemplates()
+      .then((templates) => {
+        if (active) setTemplate(templates.find((item) => item.key === id) ?? null)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [id])
 
   if (!application) {
     return (
@@ -23,6 +39,12 @@ export function ApplicationDetailPage() {
   }
 
   const missing = application.documents.filter((document) => !owned.includes(document))
+  const code = language === 'Telugu' ? 'te' : language === 'Hindi' ? 'hi' : 'en'
+  const requiredFields = template?.fields
+    .map((field) => field.labels[code] || field.labels.en || field.labels.te || field.labels.hi)
+    .filter(Boolean) ?? application.documents
+  const startGuidedForm = () =>
+    navigate(`/assistant?q=${encodeURIComponent(`Fill ${application.name}`)}`)
   const toggle = (item: string, list: string[], setter: (value: string[]) => void) =>
     setter(list.includes(item) ? list.filter((value) => value !== item) : [...list, item])
 
@@ -47,10 +69,10 @@ export function ApplicationDetailPage() {
         </div>
         <button
           type="button"
-          onClick={() => navigate(`/assistant?q=${encodeURIComponent(`Help me with ${application.name}`)}`)}
+          onClick={startGuidedForm}
           className="inline-flex items-center gap-2 self-start rounded-lg bg-brand px-4 py-2.5 text-sm font-medium text-white hover:bg-brand-hover"
         >
-          <Sparkles className="h-4 w-4" aria-hidden="true" /> Ask about this application
+          <Sparkles className="h-4 w-4" aria-hidden="true" /> Start guided form
         </button>
       </div>
 
@@ -100,6 +122,26 @@ export function ApplicationDetailPage() {
         </div>
 
         <div className="space-y-6">
+          <section className="surface rounded-xl p-6">
+            <h2 className="text-base font-semibold text-ink">Required details</h2>
+            <p className="mt-1 text-xs text-muted">The voice agent collects these one by one and fills the form draft.</p>
+            <ul className="mt-4 space-y-2">
+              {requiredFields.map((field) => (
+                <li key={field} className="flex items-start gap-2 rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+                  <span>{field}</span>
+                </li>
+              ))}
+            </ul>
+            <button
+              type="button"
+              onClick={startGuidedForm}
+              className="mt-4 inline-flex items-center gap-2 rounded-lg border border-brand/30 bg-brand-soft px-3 py-2 text-xs font-medium text-brand hover:bg-brand/10"
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" /> Fill these with the agent
+            </button>
+          </section>
+
           <section className="surface rounded-xl p-6">
             <h2 className="text-base font-semibold text-ink">Documents checklist</h2>
             <p className="mt-1 text-xs text-muted">Mark what you already have to see what may be missing.</p>

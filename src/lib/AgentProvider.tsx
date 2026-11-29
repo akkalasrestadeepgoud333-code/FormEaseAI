@@ -12,8 +12,8 @@ import {
   type AgentMessage,
   type AgentPhase,
 } from './agentContext'
-import { languageLocale, requestAssistantReply, type AssistantReply } from './assistant'
-import { analyzeForm, converseWithForm, detectFormStartKey, type AgentFieldUpdate, type AgentProgress, type AgentValidationIssue } from './forms'
+import { fallbackAssistantReply, languageLocale, requestAssistantReply, type AssistantReply } from './assistant'
+import { analyzeForm, converseWithForm, detectFormStartKey, isFormExitRequest, isGeneralConversation, type AgentFieldUpdate, type AgentProgress, type AgentValidationIssue } from './forms'
 import { useLanguage } from './languageContext'
 import {
   cancelSpeech,
@@ -123,7 +123,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
           },
           onError: (message) => {
             setNotice(message)
-            if (!listeningRef.current) setPhase('error')
+            if (!listeningRef.current) setPhase('idle')
           },
         },
         rateMultiplier,
@@ -184,6 +184,32 @@ export function AgentProvider({ children }: { children: ReactNode }) {
       const value = raw.trim()
       if (!value) return
 
+      const formExit = isFormExitRequest(value)
+      if (formExit) {
+        bridgeRef.current = null
+        setForm(null)
+        setReviewRequested(false)
+        setConfirmed(false)
+        setProgress({ filled: 0, total: 0, percent: 0 })
+      }
+
+      const liveBridge = bridgeRef.current
+      const savedBridge: AgentFormBridge | null = form
+        ? {
+            key: form.key,
+            template: form.template,
+            values: form.values,
+            applyUpdates: (updates: AgentFieldUpdate[]) => {
+              const merged = mergeBridgeUpdates(updates)
+              setForm((current) =>
+                current ? { ...current, values: { ...current.values, ...merged } } : current,
+              )
+            },
+          }
+        : null
+      const bridge = formExit ? null : liveBridge ?? savedBridge
+      const generalChat = !bridge && isGeneralConversation(value)
+
       const userMessage: AgentMessage = {
         id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         role: 'user',
@@ -194,12 +220,22 @@ export function AgentProvider({ children }: { children: ReactNode }) {
       setPhase('processing')
       setNotice('')
 
-      const startKey = detectFormStartKey(value)
+      const startKey = generalChat ? null : detectFormStartKey(value)
       if (startKey) {
         try {
           const analysis = await startFormFromChat(startKey)
           const firstQuestion = analysis.missing[0]
-          const replyText = firstQuestion?.question ?? ui.noForm
+          const code = language === 'Telugu' ? 'te' : language === 'Hindi' ? 'hi' : 'en'
+          const required = analysis.template.fields
+            .map((field) => field.labels[code] || field.labels.en || field.labels.te || field.labels.hi)
+            .filter(Boolean)
+          const overview =
+            language === 'Telugu'
+              ? `ఈ ఫారమ్\u200cకు ${required.length} వివరాలు అవసరం: ${required.join(', ')}. నేను వీటిని ఒక్కొక్కటిగా అడుగుతాను.`
+              : language === 'Hindi'
+                ? `इस फ़ॉर्म के लिए ${required.length} विवरण चाहिए: ${required.join(', ')}। मैं इन्हें एक-एक करके पूछूँगा।`
+                : `This form needs ${required.length} details: ${required.join(', ')}. I will ask them one by one.`
+          const replyText = `${overview}\n${firstQuestion?.question ?? ui.noForm}`
           setEmotion('neutral')
           setPace(1)
           setMessages((items) => [
@@ -228,21 +264,6 @@ export function AgentProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      const liveBridge = bridgeRef.current
-      const savedBridge: AgentFormBridge | null = form
-        ? {
-            key: form.key,
-            template: form.template,
-            values: form.values,
-            applyUpdates: (updates: AgentFieldUpdate[]) => {
-              const merged = mergeBridgeUpdates(updates)
-              setForm((current) =>
-                current ? { ...current, values: { ...current.values, ...merged } } : current,
-              )
-            },
-          }
-        : null
-      const bridge = liveBridge ?? savedBridge
       const history = messages.map((item) => ({
         role: item.role,
         text: item.text,
@@ -277,6 +298,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
       let failed = false
 
       if (localReply && localReply.intent !== 'source_question') {
+        setConnected(true)
         replyText = localReply.text
         intent = localReply.intent
         askedField = localReply.question?.asked_field
@@ -299,10 +321,11 @@ export function AgentProvider({ children }: { children: ReactNode }) {
           replyText = assistantReplyText(reply)
           replyEmotion = reply.emotion ?? 'neutral'
         } catch {
-          failed = true
           setConnected(false)
-          replyText = ui.backendError
-          intent = 'error'
+          reply = fallbackAssistantReply(value, language, history)
+          replyText = assistantReplyText(reply)
+          replyEmotion = reply.emotion ?? 'neutral'
+          intent = 'assistant'
           setNotice(ui.backendError)
         }
       }
@@ -351,7 +374,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     }
 
     cancelSpeech()
-    setNotice('Recording locally — tap the mic again when you are done speaking.')
+    setNotice('Listening — speak naturally. Your words will be sent automatically when you stop.')
     listeningRef.current = true
     setPhase('listening')
     const handle = startListening(
@@ -372,6 +395,9 @@ export function AgentProvider({ children }: { children: ReactNode }) {
           setPhase('processing')
           setNotice(ui.transcribing)
         },
+        onFallback: () => {
+          if (listeningRef.current) setNotice(ui.fallback)
+        },
         onEnd: () => {
           if (!listeningRef.current) return
           listeningRef.current = false
@@ -381,9 +407,10 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     )
     if (!handle) {
       listeningRef.current = false
+      setNotice(ui.error)
       setPhase('error')
     }
-  }, [locale, sendMessage, ui.transcribing])
+  }, [locale, sendMessage, ui.error, ui.fallback, ui.transcribing])
 
   const interrupt = useCallback(() => {
     cancelSpeech()

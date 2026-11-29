@@ -1,4 +1,4 @@
-import { BrowserRouter, HashRouter, Link, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Link, Route, Routes } from 'react-router-dom'
 import { Layout } from './components/Layout'
 import { ProtectedRoute } from './components/ProtectedRoute'
 import { AgentProvider } from './lib/AgentProvider'
@@ -31,11 +31,9 @@ function NotFoundPage() {
   )
 }
 
-const Router = import.meta.env.VITE_DEMO_MODE === '1' ? HashRouter : BrowserRouter
-
 export default function App() {
   return (
-    <Router>
+    <BrowserRouter>
       <LanguageProvider>
         <AuthProvider>
           <AgentProvider>
@@ -63,6 +61,6 @@ export default function App() {
         </AuthProvider>
 
       </LanguageProvider>
-    </Router>
+    </BrowserRouter>
   )
 }

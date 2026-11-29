@@ -65,7 +65,7 @@ export type AgentContextValue = {
   resetConversation: () => void
 }
 
-export const STORAGE_KEY = 'formease_agent_session_v1'
+export const STORAGE_KEY = 'formease_agent_session_v2'
 
 const EMPTY_SESSION: PersistedSession = {
   messages: [],

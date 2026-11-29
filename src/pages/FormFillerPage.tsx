@@ -276,7 +276,15 @@ export function FormFillerPage() {
     if (!agent.confirmed && !window.confirm('Please review and confirm the values before creating the final draft. Continue?')) {
       return
     }
-    if (missing.length > 0 && !window.confirm(`${missing.length} fields are still incomplete. Download the draft anyway?`)) {
+    if (missing.length > 0) {
+      const prompt =
+        language === 'Telugu'
+          ? 'మిగిలిన ఫీల్డ్\u200cలను ఒక్కొక్కటిగా అడిగి ఈ ఫారమ్\u200cను పూర్తి చేయండి.'
+          : language === 'Hindi'
+            ? 'शेष फ़ील्ड्स एक-एक करके पूछकर यह फ़ॉर्म पूरा करें।'
+            : 'Ask me the remaining fields one by one and fill this form.'
+      setStatus(`I will ask the remaining ${missing.length} fields one by one before making the PDF.`)
+      await agent.sendMessage(prompt, { speak: true })
       return
     }
     setBusy(true)
@@ -594,7 +602,7 @@ export function FormFillerPage() {
                 className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-brand px-4 py-2 text-sm font-medium text-white hover:bg-brand-hover disabled:opacity-60"
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
-                Download filled PDF draft
+                {missing.length > 0 ? 'Ask agent to fill remaining fields' : 'Download filled PDF draft'}
               </button>
             )}
           </section>

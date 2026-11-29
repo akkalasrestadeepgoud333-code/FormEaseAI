@@ -1023,7 +1023,7 @@ export function RecoveryLabPage() {
                   <p className="mt-1">{model.size_bytes} bytes · checksum {model.checksum_prefix || 'none'}</p>
                 </div>
               ))}
-              <p>RapidOCR: {String(modelHealth.rapidocr_available)} · RAG records: {modelHealth.rag_records} · Ollama path: {modelHealth.ollama_path || 'not found'}</p>
+              <p>OCR: browser · AI: Cloudflare Workers AI · RAG records: {modelHealth.rag_records} · status: {modelHealth.status}</p>
             </div>
           )}
         </Section>

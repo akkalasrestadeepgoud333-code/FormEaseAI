@@ -1,3 +1,6 @@
+import { Capacitor } from '@capacitor/core'
+import { SpeechRecognition } from '@capacitor-community/speech-recognition'
+import { TextToSpeech } from '@capacitor-community/text-to-speech'
 import { API_BASE } from './api'
 
 type SpeechResult = { isFinal: boolean; 0: { transcript: string } }
@@ -29,10 +32,16 @@ type RecordingSession = {
   onError: (message: string) => void
   handlers: SpeechHandlers
   chunks: Blob[]
+  cleanupAudio: () => void
 }
 
 type RecognitionSession = {
   recognition: SpeechRecognitionLike
+  finish: (emitResult: boolean) => void
+}
+
+type NativeRecognitionSession = {
+  latest: string
   finish: (emitResult: boolean) => void
 }
 
@@ -43,6 +52,7 @@ export type SpeechHandlers = {
   onEnd?: () => void
   onError?: (message: string) => void
   onTranscribing?: () => void
+  onFallback?: () => void
   onPartial?: (text: string) => void
 }
 
@@ -51,6 +61,8 @@ const SPEECH_RATE_KEY = 'formease_speech_rate'
 
 let activeRecognition: RecognitionSession | null = null
 let activeRecording: RecordingSession | null = null
+let activeNativeRecognition: NativeRecognitionSession | null = null
+const ttsInstallPrompted: Record<string, boolean> = {}
 
 function clampVolume(value: number) {
   if (!Number.isFinite(value)) return 1
@@ -91,6 +103,13 @@ function normalizeLanguage(value: string) {
   return 'english'
 }
 
+function matchesExpectedScript(locale: string, text: string) {
+  const language = normalizeLanguage(locale)
+  if (language === 'telugu') return /[\u0C00-\u0C7F]/.test(text)
+  if (language === 'hindi') return /[\u0900-\u097F]/.test(text)
+  return true
+}
+
 function audioExtension(mime: string) {
   if (mime.includes('mp4')) return 'm4a'
   if (mime.includes('ogg')) return 'ogg'
@@ -98,6 +117,7 @@ function audioExtension(mime: string) {
 }
 
 function pickMimeType() {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') return ''
   const candidates = [
     'audio/webm;codecs=opus',
     'audio/webm',
@@ -145,8 +165,11 @@ export async function transcribeAudioFile(file: File, language: string) {
   })
 
   if (!response.ok) {
-    const detail = await response.json().catch(() => ({ detail: 'Transcription failed' }))
-    throw new Error(detail.detail ?? 'Transcription failed')
+    if (response.status >= 500) {
+      throw new Error('Speech service is unavailable right now')
+    }
+    const detail = await response.json().catch(() => ({ detail: '' })) as { detail?: string }
+    throw new Error(detail.detail || 'Voice note could not be read')
   }
 
   const data = (await response.json()) as { text: string; engine: string }
@@ -162,12 +185,28 @@ function notifySpeechError(
   handlers.onError?.(message)
 }
 
+function friendlySpeechError(message: string): string {
+  if (/permission|denied|not allowed/i.test(message)) return 'Microphone access was blocked. Allow microphone access, or type instead.'
+  if (/network|failed to fetch|offline/i.test(message)) return 'Voice input could not reach the service. Please try again or type instead.'
+  if (/unavailable|could not be read|no speech|no voice/i.test(message)) return message
+  return 'Voice input could not be completed. Please try again or type instead.'
+}
+
 function hasBrowserRecognition() {
   const speechWindow = window as SpeechWindow
   return Boolean(speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition)
 }
 
 export function stopListening() {
+  if (activeNativeRecognition) {
+    const session = activeNativeRecognition
+    activeNativeRecognition = null
+    void SpeechRecognition.stop()
+      .catch(() => undefined)
+      .then(() => new Promise((resolve) => window.setTimeout(resolve, 750)))
+      .then(() => session.finish(true))
+    return false
+  }
   if (activeRecording) {
     const session = activeRecording
     activeRecording = null
@@ -240,7 +279,7 @@ function startBrowserRecognition(
         : event.error === 'audio-capture'
           ? 'No microphone was found. Connect a microphone, or type instead.'
           : event.error === 'language-not-supported'
-            ? 'This language is not supported by device voice input. Switching to local voice recognition.'
+            ? 'This language is not supported by device voice input. Try English, or type instead.'
             : `Voice input failed: ${event.error}. Please try again or type instead.`
     notifySpeechError(onError, handlers, friendly)
   }
@@ -266,10 +305,34 @@ function startMediaRecording(
   const language = normalizeLanguage(locale)
   let stream: MediaStream | null = null
   let recorder: MediaRecorder | null = null
+  let audioContext: AudioContext | null = null
+  let animationFrame = 0
+  let maxTimer = 0
+
+  if (
+    typeof MediaRecorder === 'undefined' ||
+    typeof navigator === 'undefined' ||
+    !navigator.mediaDevices?.getUserMedia
+  ) {
+    const message = 'Voice input is not supported in this browser. Please type instead.'
+    notifySpeechError(onError, handlers, message)
+    handlers.onEnd?.()
+    return null
+  }
+
+  const cleanupAudio = () => {
+    if (animationFrame) cancelAnimationFrame(animationFrame)
+    animationFrame = 0
+    if (maxTimer) window.clearTimeout(maxTimer)
+    maxTimer = 0
+    if (audioContext) void audioContext.close().catch(() => undefined)
+    audioContext = null
+  }
 
   const fail = (message: string) => {
     stream?.getTracks().forEach((track) => track.stop())
     activeRecording = null
+    cleanupAudio()
     notifySpeechError(onError, handlers, message)
     handlers.onEnd?.()
   }
@@ -294,8 +357,42 @@ function startMediaRecording(
         onError,
         handlers,
         chunks: [],
+        cleanupAudio,
       }
       activeRecording = session
+
+      const AudioContextClass =
+        window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+      if (AudioContextClass) {
+        audioContext = new AudioContextClass()
+        void audioContext.resume().catch(() => undefined)
+        const source = audioContext.createMediaStreamSource(granted)
+        const analyser = audioContext.createAnalyser()
+        analyser.fftSize = 1024
+        source.connect(analyser)
+        const samples = new Uint8Array(analyser.fftSize)
+        let speechStarted = false
+        let lastVoiceAt = Date.now()
+        const monitor = () => {
+          if (activeRecording !== session || recorder?.state !== 'recording') return
+          analyser.getByteTimeDomainData(samples)
+          let sum = 0
+          for (const sample of samples) {
+            const value = (sample - 128) / 128
+            sum += value * value
+          }
+          const level = Math.sqrt(sum / samples.length)
+          if (level > 0.02) {
+            speechStarted = true
+            lastVoiceAt = Date.now()
+          } else if (speechStarted && Date.now() - lastVoiceAt > 1000) {
+            stopListening()
+            return
+          }
+          animationFrame = requestAnimationFrame(monitor)
+        }
+        animationFrame = requestAnimationFrame(monitor)
+      }
 
       recorder.ondataavailable = (event) => {
         if (event.data.size > 0) session.chunks.push(event.data)
@@ -304,6 +401,7 @@ function startMediaRecording(
       recorder.onstop = () => {
         granted.getTracks().forEach((track) => track.stop())
         if (activeRecording === session) activeRecording = null
+        session.cleanupAudio()
         const type = recorder?.mimeType || mimeType || 'audio/webm'
         if (session.chunks.length === 0) {
           fail('No voice was recorded. Speak for at least a second, or type instead.')
@@ -325,20 +423,188 @@ function startMediaRecording(
             handlers.onEnd?.()
           })
           .catch((error: unknown) => {
-            const message = error instanceof Error ? error.message : 'Transcription failed'
-            notifySpeechError(session.onError, handlers, `${message}. Please try again or type instead.`)
+            const message = friendlySpeechError(error instanceof Error ? error.message : 'Transcription failed')
+            notifySpeechError(session.onError, handlers, message)
             handlers.onEnd?.()
           })
       }
       recorder.start(250)
+      maxTimer = window.setTimeout(() => {
+        if (activeRecording === session && recorder?.state === 'recording') stopListening()
+      }, 15000)
       handlers.onStart?.()
     })
     .catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : 'Microphone access was denied'
-      fail(`Voice input could not start: ${message}. Please allow microphone access or type instead.`)
+      const message = friendlySpeechError(error instanceof Error ? error.message : 'Microphone access was denied')
+      fail(message)
     })
 
   return { stop: () => stopListening() }
+}
+
+function recognitionLocales(locale: string): string[] {
+  const language = normalizeLanguage(locale)
+  if (language === 'telugu') return ['te-IN', 'en-US']
+  if (language === 'hindi') return ['hi-IN', 'en-US']
+  return ['en-US']
+}
+
+async function startNativeRecognition(
+  locale: string,
+  onResult: (text: string) => void,
+  onError: (message: string) => void,
+  handlers: SpeechHandlers,
+): Promise<ListeningHandle | null> {
+  try {
+    const permission = await SpeechRecognition.requestPermissions()
+    if (permission.speechRecognition !== 'granted') {
+      const message = 'Microphone permission was blocked. Allow microphone access, or type instead.'
+      notifySpeechError(onError, handlers, message)
+      return null
+    }
+    const availability = await SpeechRecognition.available()
+    if (!availability.available) {
+      const message = 'Speech recognition is not available on this device. Please type instead.'
+      notifySpeechError(onError, handlers, message)
+      return null
+    }
+
+    const session: NativeRecognitionSession = { latest: '', finish: () => undefined }
+    let finished = false
+    let stopped = false
+    let finalizeTimer: number | undefined
+    let watchdogTimer: number | undefined
+    let activity = false
+    let partialHandle: { remove: () => Promise<void> } | undefined
+    let stateHandle: { remove: () => Promise<void> } | undefined
+
+    const clearFinalizeTimer = () => {
+      if (finalizeTimer === undefined) return
+      window.clearTimeout(finalizeTimer)
+      finalizeTimer = undefined
+    }
+    const scheduleFinalize = (delay: number) => {
+      clearFinalizeTimer()
+      finalizeTimer = window.setTimeout(() => {
+        finalizeTimer = undefined
+        session.finish(true)
+      }, delay)
+    }
+    const finish = (emitResult: boolean) => {
+      if (finished) return
+      finished = true
+      clearFinalizeTimer()
+      if (watchdogTimer !== undefined) window.clearTimeout(watchdogTimer)
+      activeNativeRecognition = null
+      void partialHandle?.remove().catch(() => undefined)
+      void stateHandle?.remove().catch(() => undefined)
+      const transcript = session.latest.trim()
+      if (emitResult && transcript) onResult(transcript)
+      handlers.onEnd?.()
+    }
+    session.finish = finish
+
+    partialHandle = await SpeechRecognition.addListener('partialResults', (data) => {
+      if (finished) return
+      const match = data.matches?.[0]?.trim() ?? ''
+      if (!match) return
+      activity = true
+      session.latest = match
+      handlers.onPartial?.(match)
+      if (stopped) scheduleFinalize(450)
+    })
+    stateHandle = await SpeechRecognition.addListener('listeningState', (data) => {
+      if (finished) return
+      if (data.status === 'started') {
+        activity = true
+        handlers.onStart?.()
+      }
+      if (data.status === 'stopped') {
+        stopped = true
+        scheduleFinalize(700)
+      }
+    })
+
+    const language = recognitionLocales(locale)[0]
+    const prompt = language === 'te-IN' ? 'మాట్లాడండి…' : language === 'hi-IN' ? 'बोलिए…' : 'Speak now…'
+    activeNativeRecognition = session
+    await SpeechRecognition.start({ language, maxResults: 5, prompt, partialResults: true, popup: false })
+    watchdogTimer = window.setTimeout(() => {
+      if (activity || finished) return
+      const message = 'No speech was detected. Please try again or type instead.'
+      notifySpeechError(onError, handlers, message)
+      finish(false)
+    }, 9000)
+    handlers.onStart?.()
+    return { stop: () => { void SpeechRecognition.stop().catch(() => undefined) } }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Voice input could not start'
+    notifySpeechError(onError, handlers, `${message}. Please try again or type instead.`)
+    return null
+  }
+}
+
+function startHybridRecognition(
+  locale: string,
+  onResult: (text: string) => void,
+  onError: (message: string) => void,
+  handlers: SpeechHandlers,
+): ListeningHandle {
+  let gotResult = false
+  let finished = false
+  let fallbackStarted = false
+  let nativeHandle: ListeningHandle | null = null
+  let fallbackHandle: ListeningHandle | null = null
+
+  const emitResult = (text: string) => {
+    if (finished || gotResult || !text.trim()) return
+    gotResult = true
+    if (fallbackHandle) fallbackHandle.stop()
+    onResult(text.trim())
+  }
+
+  const emitNativeResult = (text: string) => {
+    if (!matchesExpectedScript(locale, text)) {
+      startFallback()
+      return
+    }
+    emitResult(text)
+  }
+
+  const startFallback = () => {
+    if (gotResult || finished || fallbackStarted) return
+    fallbackStarted = true
+    handlers.onFallback?.()
+    fallbackHandle = startMediaRecording(locale, emitResult, onError, handlers)
+  }
+
+  const nativeHandlers: SpeechHandlers = {
+    ...handlers,
+    onEnd: () => {
+      if (gotResult || finished) return
+      window.setTimeout(() => {
+        if (!gotResult && !finished) startFallback()
+      }, 250)
+    },
+    onError: () => {
+      if (gotResult || finished) return
+      startFallback()
+    },
+  }
+
+  void startNativeRecognition(locale, emitNativeResult, () => undefined, nativeHandlers).then((handle) => {
+    nativeHandle = handle
+    if (!handle && !gotResult) startFallback()
+  })
+
+  return {
+    stop: () => {
+      finished = true
+      if (fallbackHandle) fallbackHandle.stop()
+      else if (nativeHandle) nativeHandle.stop()
+      else void SpeechRecognition.stop().catch(() => undefined)
+    },
+  }
 }
 
 export function startListening(
@@ -354,23 +620,82 @@ export function startListening(
     return null
   }
 
-  const canRecord = typeof MediaRecorder !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia)
+  if (normalizeLanguage(locale) !== 'english') {
+    if (Capacitor.isNativePlatform()) return startHybridRecognition(locale, onResult, onError, handlers)
+    return startMediaRecording(locale, onResult, onError, handlers)
+  }
 
-  if (canRecord) return startMediaRecording(locale, onResult, onError, handlers)
+  if (Capacitor.isNativePlatform()) {
+    return startHybridRecognition(locale, onResult, onError, handlers)
+  }
 
   if (hasBrowserRecognition()) {
-    const handle = startBrowserRecognition(locale, onResult, onError, handlers)
+    const locales = recognitionLocales(locale)
+    let cancelled = false
+    let index = 0
+    let retryScheduled = false
+    const attempt = (): ListeningHandle | null => {
+      if (cancelled || index >= locales.length) return null
+      retryScheduled = false
+      const handle = startBrowserRecognition(
+        locales[index],
+        (text) => {
+          cancelled = true
+          onResult(text)
+          handlers.onEnd?.()
+        },
+        (message) => {
+          const retryable = message.includes('not supported') || message.includes('Voice input failed')
+          if (retryable && index + 1 < locales.length) {
+            retryScheduled = true
+            index += 1
+            attempt()
+            return
+          }
+          cancelled = true
+          onError(message)
+          handlers.onError?.(message)
+        },
+        {
+          ...handlers,
+          onError: () => undefined,
+          onEnd: () => {
+            if (cancelled || retryScheduled) return
+            if (index + 1 < locales.length) {
+              retryScheduled = true
+              index += 1
+              attempt()
+              return
+            }
+            cancelled = true
+            handlers.onEnd?.()
+          },
+        },
+      )
+      return handle ? { stop: () => { cancelled = true; handle.stop() } } : null
+    }
+    const handle = attempt()
     if (handle) return handle
   }
+
+  const canRecord = typeof MediaRecorder !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia)
+  if (canRecord) return startMediaRecording(locale, onResult, onError, handlers)
 
   const message = 'Voice input is not supported in this browser. Please type instead.'
   notifySpeechError(onError, handlers, message)
   return null
 }
 
+function speechLocale(locale: string) {
+  const language = normalizeLanguage(locale)
+  if (language === 'telugu') return 'te-IN'
+  if (language === 'hindi') return 'hi-IN'
+  return 'en-US'
+}
+
 export function cancelSpeech() {
-  if (!('speechSynthesis' in window)) return
-  window.speechSynthesis.cancel()
+  if (Capacitor.isNativePlatform()) void TextToSpeech.stop().catch(() => undefined)
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel()
 }
 
 function findVoice(locale: string) {
@@ -390,14 +715,39 @@ function findVoice(locale: string) {
 }
 
 export function speak(text: string, locale: string, handlers: SpeechHandlers = {}, rateMultiplier = 1) {
+  const targetLocale = speechLocale(locale)
+  cancelSpeech()
+  if (Capacitor.isNativePlatform()) {
+    handlers.onStart?.()
+    void (async () => {
+      try {
+        const supported = await TextToSpeech.isLanguageSupported({ lang: targetLocale })
+        if (!supported && !ttsInstallPrompted[targetLocale]) {
+          ttsInstallPrompted[targetLocale] = true
+          await TextToSpeech.openInstall().catch(() => undefined)
+        }
+        await TextToSpeech.speak({
+          text,
+          lang: targetLocale,
+          rate: clampRate(speechRate * rateMultiplier),
+          pitch: 1,
+          volume: speechVolume,
+        })
+        handlers.onEnd?.()
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Speech output failed'
+        handlers.onError?.(message)
+      }
+    })()
+    return true
+  }
   if (!('speechSynthesis' in window)) {
     handlers.onError?.('Speech output is not supported in this browser.')
     return false
   }
-  cancelSpeech()
   const utterance = new SpeechSynthesisUtterance(text)
-  const voice = findVoice(locale)
-  utterance.lang = voice?.lang ?? locale
+  const voice = findVoice(targetLocale)
+  utterance.lang = voice?.lang ?? targetLocale
   if (voice) utterance.voice = voice
   utterance.volume = speechVolume
   utterance.rate = clampRate(speechRate * rateMultiplier)

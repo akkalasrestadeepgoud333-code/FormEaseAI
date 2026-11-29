@@ -20,6 +20,8 @@ export type AssistantReply = {
   refusal_receipt?: string | null
   language?: Language
   emotion?: string
+  tone?: string
+  pace?: number
   model?: string | null
 }
 
@@ -61,12 +63,12 @@ export const assistantUiCopy: Record<Language, {
     title: 'AI Assistant Workspace',
     subtitle: 'Conversation context is preserved. Voice and text can be used together.',
     emptyTitle: 'How can I help with your application?',
-    emptyBody: 'Ask in English, Telugu or Hindi. Answers use official sources and the local Ollama model running on this computer.',
+    emptyBody: 'Ask in English, Telugu or Hindi. Answers use official sources and cloud AI.',
     examples: ['I want to apply for a learning driving licence', 'What documents do I need for a passport?', 'Help me open a bank account'],
-    connected: 'Local service ready',
-    disconnected: 'Start the local backend',
+    connected: 'Service ready',
+    disconnected: 'Check your connection',
     official: 'Official-source answer',
-    localAnswer: 'Local assistant answer',
+    localAnswer: 'Assistant answer',
     preparing: 'Preparing a guided response…',
     placeholder: 'Ask anything about an application…',
     messageLabel: 'Message',
@@ -95,12 +97,12 @@ export const assistantUiCopy: Record<Language, {
     title: 'AI సహాయక కార్యక్షేత్రం',
     subtitle: 'సంభాషణ సందర్భం భద్రపరచబడుతుంది. వాయిస్ మరియు టెక్స్ట్ కలిసి ఉపయోగించవచ్చు.',
     emptyTitle: 'మీ దరఖాస్తులో నేను ఎలా సహాయం చేయాలి?',
-    emptyBody: 'ఇంగ్లీష్, తెలుగు లేదా హిందీలో అడగండి. సమాధానాలు అధికారిక వనరులను మరియు ఈ కంప్యూటర్\u200cలో నడిచే స్థానిక Ollama మోడల్\u200cను ఉపయోగిస్తాయి.',
+    emptyBody: 'ఇంగ్లీష్, తెలుగు లేదా హిందీలో అడగండి. సమాధానాలు అధికారిక వనరులు మరియు క్లౌడ్ AIని ఉపయోగిస్తాయి.',
     examples: ['నాకు లెర్నర్ డ్రైవింగ్ లైసెన్స్ కావాలి', 'పాస్\u200cపోర్ట్\u200cకు ఏ పత్రాలు కావాలి?', 'బ్యాంక్ ఖాతా ఎలా తెరవాలి?'],
-    connected: 'స్థానిక సేవ సిద్ధంగా ఉంది',
-    disconnected: 'స్థానిక బ్యాకెండ్\u200cను ప్రారంభించండి',
+    connected: 'సేవ సిద్ధంగా ఉంది',
+    disconnected: 'మీ కనెక్షన్\u200cను తనిఖీ చేయండి',
     official: 'అధికారిక వనరుల సమాధానం',
-    localAnswer: 'స్థానిక సహాయక సమాధానం',
+    localAnswer: 'సహాయకుడి సమాధానం',
     preparing: 'మార్గనిర్దేశ సమాధానం సిద్ధం చేస్తోంది…',
     placeholder: 'దరఖాస్తు గురించి ఏదైనా అడగండి…',
     messageLabel: 'సందేశం',
@@ -129,12 +131,12 @@ export const assistantUiCopy: Record<Language, {
     title: 'AI सहायक कार्यक्षेत्र',
     subtitle: 'बातचीत का संदर्भ सुरक्षित रहता है। आवाज़ और टेक्स्ट साथ में इस्तेमाल कर सकते हैं।',
     emptyTitle: 'मैं आपके आवेदन में कैसे मदद कर सकता हूँ?',
-    emptyBody: 'अंग्रेज़ी, तेलुगु या हिंदी में पूछें। उत्तर आधिकारिक स्रोतों और इस कंप्यूटर पर चलने वाले स्थानीय Ollama मॉडल का उपयोग करते हैं।',
+    emptyBody: 'अंग्रेज़ी, तेलुगु या हिंदी में पूछें। उत्तर आधिकारिक स्रोतों और क्लाउड AI का उपयोग करते हैं।',
     examples: ['मुझे लर्नर ड्राइविंग लाइसेंस चाहिए', 'पासपोर्ट के लिए किन दस्तावेज़ों की ज़रूरत है?', 'बैंक खाता कैसे खोलूँ?'],
-    connected: 'स्थानीय सेवा तैयार है',
-    disconnected: 'स्थानीय बैकएंड शुरू करें',
+    connected: 'सेवा तैयार है',
+    disconnected: 'अपना कनेक्शन जाँचें',
     official: 'आधिकारिक स्रोत उत्तर',
-    localAnswer: 'स्थानीय सहायक उत्तर',
+    localAnswer: 'सहायक उत्तर',
     preparing: 'मार्गदर्शित उत्तर तैयार हो रहा है…',
     placeholder: 'आवेदन के बारे में कुछ भी पूछें…',
     messageLabel: 'संदेश',
@@ -159,6 +161,69 @@ export const assistantUiCopy: Record<Language, {
     sourceSidebar: 'आधिकारिक स्रोत विवरण',
     lastChecked: 'अंतिम जाँच',
   },
+}
+
+export function fallbackAssistantReply(
+  input: string,
+  language: Language,
+  history: Array<Record<string, unknown>> = [],
+): AssistantReply {
+  const say = (english: string, telugu: string, hindi: string) =>
+    language === 'Telugu' ? telugu : language === 'Hindi' ? hindi : english
+  const value = input.toLowerCase()
+  const previous = [...history].reverse().find((item) => item?.role === 'user' && typeof item.text === 'string') as
+    | { text: string }
+    | undefined
+  const followUp = /^(tell me more|continue|go on|what next|next|ok|okay|and)$/.test(value.trim())
+  const emotion = /\b(worried|nervous|scared|afraid|mistake)\b|భయ|ఆందోళ|घबरा|डर/.test(value)
+    ? 'worried'
+    : /\b(frustrated|angry|annoyed)\b|ఇబ్బంది|गुस्सा|परेशान/.test(value)
+      ? 'frustrated'
+      : /\b(urgent|quickly|asap|today|deadline)\b|తొందర|गडुव|जल्दी|आज/.test(value)
+        ? 'urgent'
+        : /\b(confused|don't understand|not clear|explain)\b|అర్థం కావ|समझ नहीं/.test(value)
+          ? 'confused'
+          : 'neutral'
+  const empathy =
+    emotion === 'worried'
+      ? say('Do not worry, ', 'చింతించకండి, ', 'चिंता मत कीजिए, ')
+      : emotion === 'frustrated'
+        ? say('Sorry about that. ', 'క్షమించండి. ', 'माफ़ कीजिए। ')
+        : emotion === 'urgent'
+          ? say('Here is the quickest safe step. ', 'ఇదే వేగవంతమైన సురక్షితమైన చర్య. ', 'यह सबसे तेज़ सुरक्षित कदम है। ')
+          : emotion === 'confused'
+            ? say('I will keep this simple. ', 'నేను దీన్ని సులభంగా చెబుతాను. ', 'मैं इसे आसान बनाकर बताऊँगा। ')
+            : ''
+  const context = followUp && previous?.text
+    ? say(`Continuing from "${previous.text}", `, `మీ మునుపటి ప్రశ్న "${previous.text}" కొనసాగిస్తూ, `, `"${previous.text}" को जारी रखते हुए, `)
+    : ''
+  return {
+    intro: `${empathy}${context}${say(
+      'I can still guide you safely step by step. Keep your identity, address, date-of-birth and contact proofs ready, enter details exactly as printed, and check current fees or deadlines on the official page.',
+      'నేను ఇప్పటికీ మీకు సురక్షితంగా ఒక్కొక్కటిగా మార్గనిర్దేశం చేయగలను. గుర్తింపు, చిరునామా, జన్మ తేదీ, సంప్రదింపు రుజువులు సిద్ధంగా ఉంచండి, వివరాలను ముద్రించిన విధంగానే నమోదు చేయండి, ప్రస్తుత రుసుములు లేదా గడువులను అధికారిక పేజీలో తనిఖీ చేయండి.',
+      'मैं अभी भी आपको सुरक्षित रूप से चरण दर चरण मार्गदर्शन कर सकता हूँ। पहचान, पता, जन्म तिथि और संपर्क प्रमाण तैयार रखें, विवरण वैसे ही दर्ज करें जैसे छपे हैं, और वर्तमान शुल्क या अंतिम तिथि आधिकारिक पेज पर देखें।',
+    )}`,
+    sections: [
+      {
+        title: say('Next safe step', 'తదుపరి సురక్షిత చర్య', 'अगला सुरक्षित कदम'),
+        items: [
+          say('Find the correct official portal for this form.', 'ఈ ఫారమ్\u200cకు సరైన అధికారిక పోర్టల్\u200cను కనుక్కోండి.', 'इस फ़ॉर्म के लिए सही आधिकारिक पोर्टल खोजें।'),
+          say('Review every answer before submitting.', 'సమర్పించే ముందు ప్రతి సమాధానాన్ని పరిశీలించండి.', 'जमा करने से पहले हर उत्तर की समीक्षा करें।'),
+        ],
+      },
+    ],
+    note: say('Never share OTPs, passwords or card PINs with the assistant.', 'OTP, పాస్\u200cవర్డ్ లేదా కార్డ్ PIN\u200cను సహాయకుడికి చెప్పకండి.', 'OTP, पासवर्ड या कार्ड PIN सहायक को न बताएँ।'),
+    suggested: [say('What documents do I need?', 'నాకు ఏ పత్రాలు కావాలి?', 'मुझे कौन से दस्तावेज़ चाहिए?')],
+    engine: 'safe-local-fallback',
+    sourceCount: 0,
+    sources: [],
+    refusal_receipt: null,
+    language,
+    model: 'deterministic',
+    emotion,
+    tone: emotion === 'urgent' ? 'direct' : 'warm',
+    pace: emotion === 'urgent' ? 1.1 : 1,
+  }
 }
 
 export async function requestAssistantReply(

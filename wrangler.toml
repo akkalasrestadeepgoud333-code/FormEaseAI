@@ -1,0 +1,17 @@
+name = "formeaseai"
+main = "worker/src/index.ts"
+compatibility_date = "2026-11-29"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[ai]
+binding = "AI"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "formeaseai"
+database_id = "69505cda-0626-45c9-a355-e682c4e94c77"

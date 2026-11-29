@@ -153,26 +153,26 @@ export function AssistantPage() {
             </div>
           </div>
         ) : (
-          <div className="mx-auto max-w-3xl space-y-5">
+          <div className="mx-auto max-w-5xl space-y-5">
             {messages.map((message) => (
               <div key={message.id} className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                 {message.role === 'user' ? (
-                  <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-brand px-4 py-3 text-sm leading-6 text-white">
+                  <div lang={message.language} className="max-w-[90%] break-words [overflow-wrap:anywhere] rounded-2xl rounded-br-sm bg-brand px-4 py-3 text-[15px] leading-7 text-white">
                     {message.text}
                     <span className="mt-1 block text-[10px] text-white/70">{message.language}</span>
                   </div>
                 ) : (
-                  <div className="w-full max-w-[92%] rounded-2xl rounded-bl-sm border border-line bg-surface p-5">
+                  <div lang={message.language} className="w-full rounded-2xl rounded-bl-sm border border-line bg-surface p-5 text-[15px] leading-7 [overflow-wrap:anywhere]">
                     <div className="flex items-center justify-between gap-3">
                       <span
                         className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                          message.reply?.engine === 'ollama+rag'
+                          ['ollama+rag', 'workers-ai', 'deterministic-fallback', 'safe-local-fallback'].includes(message.reply?.engine ?? '')
                             ? 'bg-brand-soft text-brand'
                             : 'bg-amber-50 text-warning'
                         }`}
                       >
                         <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                        {message.reply?.engine === 'ollama+rag' ? ui.official : ui.localAnswer}
+                        {['ollama+rag', 'workers-ai', 'deterministic-fallback', 'safe-local-fallback'].includes(message.reply?.engine ?? '') ? ui.official : ui.localAnswer}
                         {message.reply?.sourceCount ? ` · ${message.reply.sourceCount}` : ''}
                         {message.reply?.language ? ` · ${message.reply.language}` : ''}
                         {message.reply?.model ? ` · ${message.reply.model}` : ''}
@@ -199,14 +199,14 @@ export function AssistantPage() {
                     </div>
                     {message.reply && (
                       <>
-                        <p className="mt-3 text-sm leading-6 text-ink">{message.reply.intro}</p>
+                        <p className="mt-3 text-[15px] leading-7 text-ink">{message.reply.intro}</p>
                         <div className="mt-4 space-y-4">
                           {message.reply.sections.map((section) => (
                             <div key={section.title}>
                               <h4 className="text-xs font-semibold uppercase tracking-wide text-muted">{section.title}</h4>
                               <ul className="mt-2 space-y-1.5">
                                 {section.items.map((item) => (
-                                  <li key={item} className="flex gap-2 text-sm leading-6 text-ink">
+                                  <li key={item} className="flex gap-2 text-[15px] leading-7 text-ink">
                                     <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-brand" aria-hidden="true" />
                                     {item.startsWith('http') ? (
                                       <a href={item} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-brand hover:underline">
@@ -221,7 +221,7 @@ export function AssistantPage() {
                             </div>
                           ))}
                         </div>
-                        <p className="mt-4 rounded-lg bg-canvas p-3 text-xs leading-5 text-muted">{message.reply.note}</p>
+                        <p className="mt-4 rounded-lg bg-canvas p-3 text-sm leading-6 text-muted">{message.reply.note}</p>
                         {message.reply?.refusal_receipt && (
                           <p className="mt-3 flex gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-warning">
                             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /> {message.reply.refusal_receipt}
@@ -298,7 +298,7 @@ export function AssistantPage() {
               rows={1}
               placeholder={ui.placeholder}
               aria-label={ui.messageLabel}
-              className="max-h-32 min-h-10 flex-1 resize-none bg-transparent py-2 text-sm text-ink outline-none placeholder:text-muted/70"
+              className="max-h-44 min-h-14 flex-1 resize-none bg-transparent py-2 text-[15px] leading-6 text-ink outline-none placeholder:text-muted/70"
             />
             <button
               type="button"
