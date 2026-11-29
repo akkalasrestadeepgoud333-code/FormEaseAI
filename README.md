@@ -127,7 +127,13 @@ $env:FORMEASE_SERVER_URL = "https://your-backend.example"; npm run mobile:apk
 
 The app then loads the deployed URL as its WebView origin. Auth cookies are same-origin, so no extra API address needs to be saved in the **Mobile app** page.
 
-## Public deployment without secrets
+## Public static demo
+
+A no-setup demo is published at `https://akkalasrestadeepgoud333-code.github.io/FormEaseAI/`. Anyone can open this link without installing anything or running commands.
+
+The demo uses browser-only mock data so all pages and workspaces can be explored. Login, OCR, AI replies, PDF generation and saved records are illustrative; they do not use the real FastAPI, Ollama or SQLite backend. `.github/workflows/deploy-pages.yml` rebuilds and publishes the demo on every push to `main`.
+
+## Optional full deployment without secrets
 
 Hugging Face Docker Spaces require a paid plan, so this project uses an Oracle Cloud Always Free ARM VM instead. It runs the same Docker image with the built React UI, FastAPI, Ollama and a persistent SQLite volume. No `HF_TOKEN`, GitHub secret or paid model API is needed.
 
