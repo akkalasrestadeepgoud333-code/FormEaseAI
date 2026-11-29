@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   deploy:
@@ -14,25 +15,37 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Validate deployment secrets
+      - name: Validate Space variable
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          HF_SPACE_REPO: ${{ secrets.HF_SPACE_REPO }}
+          HF_SPACE_REPO: ${{ vars.HF_SPACE_REPO }}
         run: |
-          if [ -z "$HF_TOKEN" ] || [ -z "$HF_SPACE_REPO" ]; then
-            echo "Set repository secrets HF_TOKEN and HF_SPACE_REPO before deploying." >&2
+          if [ -z "$HF_SPACE_REPO" ]; then
+            echo "Set repository variable HF_SPACE_REPO to username/space-name." >&2
             exit 1
           fi
 
-      - name: Push source to Hugging Face Space
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          HF_SPACE_REPO: ${{ secrets.HF_SPACE_REPO }}
+      - name: Install hf CLI
         run: |
-          git config user.email "deploy@formease.local"
-          git config user.name "FormEase Deploy"
-          git remote add space "https://oauth2:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE_REPO}.git"
-          git push space HEAD:main
+          curl -LsSf https://hf.co/cli/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Publish to Hugging Face Space
+        env:
+          HF_OIDC_RESOURCE: spaces/${{ vars.HF_SPACE_REPO }}
+          HF_SPACE_REPO: ${{ vars.HF_SPACE_REPO }}
+        run: |
+          hf upload "$HF_SPACE_REPO" . . \
+            --repo-type space \
+            --exclude ".git/*" \
+            --exclude ".github/*" \
+            --exclude "node_modules/*" \
+            --exclude "dist/*" \
+            --exclude "android/*" \
+            --exclude "datasets/stt/*" \
+            --exclude "datasets/eval/*" \
+            --exclude "backend/data/*" \
+            --exclude "reports/*" \
+            --exclude "research_notes/*" \
+            --exclude "*.log" \
+            --commit-message "Deploy from ${GITHUB_SHA::7}"

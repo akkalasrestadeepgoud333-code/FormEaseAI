@@ -1,3 +1,9 @@
+---
+title: FormEase AI
+sdk: docker
+app_port: 7860
+---
+
 # FormEase AI
 
 Multilingual application-assistance application in English, Telugu and Hindi. All inference is local and the budget is zero: no paid APIs, paid hosting or paid models.
@@ -115,12 +121,13 @@ GitHub stores source code; it does not run the app. For a public URL without kee
 
 Use a free Hugging Face Space with the Docker SDK:
 
-1. Create a public Space and choose **Docker** as the SDK.
-2. In your GitHub repository, add secrets `HF_TOKEN` (a Hugging Face write token) and `HF_SPACE_REPO` (for example `your-name/your-space-name`).
-3. Push to the `main` branch. `.github/workflows/deploy-huggingface.yml` copies the repository into the Space.
-4. In the Space settings, set the environment variable `FORMEASE_SECURE_COOKIES=1` so the Android app can stay signed in over HTTPS.
-5. Open the Space URL. The first boot can take several minutes while models download.
-6. In the installed Android app, open **Mobile app**, enter the Space URL, tap **Test connection**, then **Save and restart**. The phone no longer needs your PC.
+1. Create a Space and choose **Docker** as the SDK.
+2. In the Space settings, add a Trusted Publisher: provider **GitHub Actions**, repository `akkalasrestadeepgoud333-code/FormEaseAI`, branch `main`, workflow `deploy-huggingface.yml`.
+3. In the GitHub repository, add a repository **variable** (not a secret) `HF_SPACE_REPO` = `username/space-name`.
+4. Set the Space environment variable `FORMEASE_SECURE_COOKIES=1` so the Android app can stay signed in over HTTPS.
+5. Push to the `main` branch. `.github/workflows/deploy-huggingface.yml` publishes keylessly with OIDC; no `HF_TOKEN` is stored.
+6. Open the Space URL. The first boot can take several minutes while models download.
+7. In the installed Android app, open **Mobile app**, enter the Space URL, tap **Test connection**, then **Save and restart**. The phone no longer needs your PC.
 
 Free cloud limits matter: the Space sleeps after inactivity, the first request after waking is slow, and the filesystem is not persistent, so SQLite data and generated drafts can reset after a restart. This is suitable for a portfolio/demo deployment, not a production service holding real personal documents. The local desktop and Android paths remain the private, local-only options.
 
