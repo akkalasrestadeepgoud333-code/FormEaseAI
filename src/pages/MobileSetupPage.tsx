@@ -48,7 +48,7 @@ export function MobileSetupPage() {
       </div>
       <p className="mt-4 text-sm leading-6 text-muted">
         {native
-          ? 'This installed app keeps your data between the phone and your computer. It does not use a cloud service.'
+          ? 'This installed app can connect to your computer or to the deployed FormEase cloud backend.'
           : 'In a browser this page configures the same address used by the app.'}
       </p>
 
@@ -56,8 +56,7 @@ export function MobileSetupPage() {
         <div className="flex items-start gap-2 rounded-lg bg-brand-soft p-3 text-xs leading-5 text-brand">
           <Wifi className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <p>
-            Keep the backend running on your computer with <code>python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000</code>,
-            and connect the phone to the same Wi-Fi.
+            Use the deployed Space URL for phone-only access, or keep the backend running on your computer with <code>python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000</code> and connect the phone to the same Wi-Fi.
           </p>
         </div>
         <label className="block text-sm font-medium text-ink" htmlFor="backend-url">

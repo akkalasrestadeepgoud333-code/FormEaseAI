@@ -118,7 +118,9 @@ Use a free Hugging Face Space with the Docker SDK:
 1. Create a public Space and choose **Docker** as the SDK.
 2. In your GitHub repository, add secrets `HF_TOKEN` (a Hugging Face write token) and `HF_SPACE_REPO` (for example `your-name/your-space-name`).
 3. Push to the `main` branch. `.github/workflows/deploy-huggingface.yml` copies the repository into the Space.
-4. Open the Space URL. The first boot can take several minutes while models download.
+4. In the Space settings, set the environment variable `FORMEASE_SECURE_COOKIES=1` so the Android app can stay signed in over HTTPS.
+5. Open the Space URL. The first boot can take several minutes while models download.
+6. In the installed Android app, open **Mobile app**, enter the Space URL, tap **Test connection**, then **Save and restart**. The phone no longer needs your PC.
 
 Free cloud limits matter: the Space sleeps after inactivity, the first request after waking is slow, and the filesystem is not persistent, so SQLite data and generated drafts can reset after a restart. This is suitable for a portfolio/demo deployment, not a production service holding real personal documents. The local desktop and Android paths remain the private, local-only options.
 

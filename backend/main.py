@@ -182,13 +182,14 @@ db.init_db()
 
 
 def set_session_cookie(response: FastapiResponse, token: str) -> None:
+    secure = os.getenv("FORMEASE_SECURE_COOKIES", "0") == "1"
     response.set_cookie(
         SESSION_COOKIE,
         token,
         max_age=auth.SESSION_DAYS * 24 * 60 * 60,
         httponly=True,
-        samesite="lax",
-        secure=os.getenv("FORMEASE_SECURE_COOKIES", "0") == "1",
+        samesite="none" if secure else "lax",
+        secure=secure,
         path="/",
     )
 

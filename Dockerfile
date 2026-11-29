@@ -17,7 +17,8 @@ WORKDIR /app
 COPY backend/requirements.txt /app/backend/requirements.txt
 RUN pip install --no-cache-dir -r /app/backend/requirements.txt
 COPY backend /app/backend
-COPY datasets /app/datasets
+COPY datasets/rag /app/datasets/rag
+COPY datasets/models /app/datasets/models
 COPY scripts/docker-entrypoint.sh /app/docker-entrypoint.sh
 COPY --from=frontend /frontend/dist /app/dist
 RUN chmod +x /app/docker-entrypoint.sh
