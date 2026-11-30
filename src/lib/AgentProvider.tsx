@@ -194,7 +194,10 @@ export function AgentProvider({ children }: { children: ReactNode }) {
       setNotice('')
 
       // "I want to apply for Aadhaar" -> open the guided, one-question-at-a-time form screen.
-      const startKey = generalChat || bridge?.template ? null : detectFormRequest(value)
+      // A request for a different form than the one in progress also opens that form.
+      const detectedKey = generalChat ? null : detectFormRequest(value)
+      const asksToSwitch = /\b(apply|fill|form|start|open|i want|i need|new|kavali|chahiye)\b|దరఖాస్తు|నింప|కావాలి|आवेदन|भरना|चाहिए/iu.test(value)
+      const startKey = detectedKey && (!bridge?.template || (bridge.key !== detectedKey && asksToSwitch)) ? detectedKey : null
       if (startKey) {
         const opening =
           language === 'Telugu'

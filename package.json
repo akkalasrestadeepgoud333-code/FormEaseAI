@@ -17,7 +17,8 @@
     "mobile:open": "npx cap open android",
     "mobile:apk": "npm run mobile:sync && npx cap build android",
     "test": "esbuild tests/forms.test.ts --bundle --platform=node --outfile=node_modules/.tmp/forms.test.cjs --log-level=warning && node node_modules/.tmp/forms.test.cjs && esbuild tests/agent.test.ts --bundle --platform=node --outfile=node_modules/.tmp/agent.test.cjs --log-level=error && node node_modules/.tmp/agent.test.cjs",
-    "eval": "node scripts/eval-agent.mjs"
+    "eval": "node scripts/eval-agent.mjs",
+    "dev:local": "node scripts/dev-local.mjs"
   },
   "dependencies": {
     "@capacitor-community/speech-recognition": "^7.0.1",

@@ -370,6 +370,29 @@ export async function downloadFilledPdf(
   await save(await response.blob(), `${formKey}_filled.pdf`)
 }
 
+/** Server-made PDF, used only if the device cannot make one. */
+export async function downloadServerPdf(formKey: string, values: Record<string, string>, fileName: string): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/forms/pdf`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ form_key: formKey, values, language: 'English' }),
+  })
+  if (!response.ok) {
+    const detail = await response.json().catch(() => ({ detail: 'PDF creation failed' }))
+    throw new Error(detail.detail ?? 'PDF creation failed')
+  }
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = fileName
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 4000)
+}
+
 export async function downloadDocumentPdf(input: {
   title: string
   lines: string[]

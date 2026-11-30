@@ -22,7 +22,7 @@ import {
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useLanguage } from '../lib/languageContext'
 import { languageLocale } from '../lib/assistant'
-import { uiCopy, fillCopy } from '../lib/uiCopy'
+import { uiCopy, fillCopy, voiceErrorText, nothingHeardText, voiceModelText } from '../lib/uiCopy'
 import { agentTurn, clearGuidedSession, loadGuidedSession, saveGuidedSession, type ChatLine } from '../lib/formAgent'
 import { cancelSpeech, speak, startListening, stopListening, type ListeningHandle } from '../lib/speech'
 import { fieldOptions, isRequired, missingRequired, progressOf, questionFor, visibleFields, type ChoiceOption } from '../../shared/forms/engine'
@@ -31,6 +31,7 @@ import { displayValue } from '../../shared/forms/parse'
 import { findTemplate, isKnownTemplate } from '../../shared/forms/templates'
 import type { FormField, Values } from '../../shared/forms/types'
 import { ServiceGrid } from '../components/ServiceGrid'
+import { LevelBar } from './HomePage'
 
 type Phase = 'idle' | 'thinking' | 'speaking' | 'listening'
 
@@ -82,6 +83,7 @@ function GuidedForm({ formKey }: { formKey: string }) {
   const [phase, setPhase] = useState<Phase>('idle')
   const [heard, setHeard] = useState('')
   const [notice, setNotice] = useState('')
+  const [level, setLevel] = useState(0)
   const [offline, setOffline] = useState(false)
   const [typed, setTyped] = useState('')
   const [showKeyboard, setShowKeyboard] = useState(false)
@@ -90,6 +92,7 @@ function GuidedForm({ formKey }: { formKey: string }) {
   const [handsFree, setHandsFree] = useState(false)
   const [consent, setConsent] = useState(false)
   const [pdfState, setPdfState] = useState<'idle' | 'working' | 'done' | 'error'>('idle')
+  const [pdfError, setPdfError] = useState('')
   const listenRef = useRef<ListeningHandle | null>(null)
   const busyRef = useRef(false)
   const startedRef = useRef(false)
@@ -146,17 +149,25 @@ function GuidedForm({ formKey }: { formKey: string }) {
       (message) => {
         listenRef.current = null
         setPhase('idle')
-        setNotice(message)
+        setNotice(voiceErrorText(message, language))
         setShowKeyboard(true)
       },
       {
         onPartial: (text) => setHeard(text),
+        onLevel: setLevel,
+        onNothingHeard: (reason) => {
+          setPhase('idle')
+          setHeard('')
+          setNotice(nothingHeardText(reason, language))
+          setShowKeyboard(true)
+        },
         onTranscribing: () => setPhase('thinking'),
+        onModelProgress: (p) => setHeard(voiceModelText(p, language)),
         onEnd: () => setPhase((p) => (p === 'listening' ? 'idle' : p)),
       },
     )
     if (!listenRef.current) setPhase('idle')
-  }, [locale])
+  }, [language, locale])
 
   const talk = useCallback(
     (text: string, pace = 1, thenListen = false) => {
@@ -280,7 +291,9 @@ function GuidedForm({ formKey }: { formKey: string }) {
 
   const download = async () => {
     setPdfState('working')
-    try {
+    setPdfError('')
+    const fileName = `${template.key}-filled-${new Date().toISOString().slice(0, 10)}.pdf`
+    const makeOnDevice = async () => {
       const { buildFormPdf, savePdf } = await import('../lib/pdf')
       const blob = await buildFormPdf({
         template,
@@ -290,10 +303,31 @@ function GuidedForm({ formKey }: { formKey: string }) {
         consentText: uiCopy.English.guided.consent,
         draftNote: uiCopy.English.guided.draftNote,
       })
-      await savePdf(blob, `${template.key}-filled-${new Date().toISOString().slice(0, 10)}.pdf`)
+      await savePdf(blob, fileName)
+    }
+    try {
+      try {
+        await makeOnDevice()
+      } catch (first) {
+        if (String(first).includes('APP_TOO_OLD')) throw first
+        // one retry covers a module that was still loading (slow network / first run)
+        console.error('pdf_first_attempt_failed', first)
+        await new Promise((resolve) => setTimeout(resolve, 800))
+        try {
+          await makeOnDevice()
+        } catch (second) {
+          // last resort: simpler PDF made by the server (English letters only)
+          console.error('pdf_device_failed', second)
+          const { downloadServerPdf } = await import('../lib/forms')
+          await downloadServerPdf(template.key, values, fileName)
+        }
+      }
       setPdfState('done')
       talk(ui.downloaded)
-    } catch {
+    } catch (error) {
+      console.error('pdf_failed', error)
+      const message = error instanceof Error ? error.message : String(error)
+      setPdfError(message.includes('APP_TOO_OLD') ? ui.appTooOld : message)
       setPdfState('error')
     }
   }
@@ -382,13 +416,14 @@ function GuidedForm({ formKey }: { formKey: string }) {
               {phase === 'listening' && <span className="absolute inset-0 animate-ping rounded-full bg-danger/40" aria-hidden="true" />}
               <Mic className="relative h-12 w-12" aria-hidden="true" />
             </button>
+            {phase === 'listening' && <LevelBar level={level} />}
             <p className="mt-3 text-lg font-medium text-ink">{phase === 'listening' ? ui.listening : ui.speak}</p>
             {phase === 'listening' && heard && <p className="mt-1 text-base text-muted">“{heard}”</p>}
             {notice && <p className="mt-2 max-w-md text-center text-sm text-danger">{notice}</p>}
           </div>
 
           {/* typing */}
-          {showKeyboard || !('MediaRecorder' in window) ? (
+          {showKeyboard || !('MediaRecorder' in window) || (currentField && ['mobile_in', 'pincode', 'aadhaar', 'number', 'email', 'pan', 'ifsc'].includes(currentField.kind)) ? (
             <form onSubmit={onTyped} className="mt-5 flex gap-2">
               <input
                 value={typed}
@@ -397,7 +432,7 @@ function GuidedForm({ formKey }: { formKey: string }) {
                 inputMode={currentField && ['mobile_in', 'pincode', 'aadhaar', 'number'].includes(currentField.kind) ? 'numeric' : currentField?.kind === 'email' ? 'email' : 'text'}
                 className="min-h-14 flex-1 rounded-2xl border-2 border-line bg-surface px-4 text-lg text-ink outline-none focus:border-brand"
                 aria-label={ui.typeAnswer}
-                autoFocus
+                autoFocus={showKeyboard}
               />
               <button type="submit" disabled={!typed.trim() || phase === 'thinking'} className="grid min-h-14 min-w-14 place-items-center rounded-2xl bg-brand px-4 text-white disabled:opacity-50" aria-label={ui.send}>
                 <Send className="h-6 w-6" aria-hidden="true" />
@@ -454,7 +489,12 @@ function GuidedForm({ formKey }: { formKey: string }) {
                   <CheckCircle2 className="h-5 w-5" aria-hidden="true" /> {ui.downloaded}
                 </p>
               )}
-              {pdfState === 'error' && <p className="mt-3 text-base text-danger">{ui.saveError}</p>}
+              {pdfState === 'error' && (
+                <p className="mt-3 text-base text-danger">
+                  {ui.saveError}
+                  {pdfError && <span className="mt-1 block text-sm text-ink">{pdfError}</span>}
+                </p>
+              )}
               <p className="mt-3 text-sm text-muted">{ui.draftNote}</p>
             </>
           )}

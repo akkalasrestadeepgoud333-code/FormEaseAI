@@ -7,9 +7,18 @@ import { languageLocale } from '../lib/assistant'
 import { latestUnfinishedSession } from '../lib/formAgent'
 import { useLanguage } from '../lib/languageContext'
 import { cancelSpeech, speak, startListening, stopListening, type ListeningHandle } from '../lib/speech'
-import { uiCopy } from '../lib/uiCopy'
+import { uiCopy, voiceErrorText, nothingHeardText, voiceModelText } from '../lib/uiCopy'
 import { pick, toLang } from '../../shared/forms/i18n'
 import { detectFormRequest, findTemplate } from '../../shared/forms/templates'
+
+/** Shows that the microphone is hearing the person. */
+export function LevelBar({ level }: { level: number }) {
+  return (
+    <div className="mt-4 h-3 w-48 overflow-hidden rounded-full bg-line" aria-hidden="true">
+      <div className="h-full rounded-full bg-success transition-[width] duration-75" style={{ width: `${Math.max(4, Math.round(level * 100))}%` }} />
+    </div>
+  )
+}
 
 export function HomePage() {
   const { language } = useLanguage()
@@ -20,6 +29,8 @@ export function HomePage() {
   const [heard, setHeard] = useState('')
   const [typed, setTyped] = useState('')
   const [notice, setNotice] = useState('')
+  const [noticeDetail, setNoticeDetail] = useState('')
+  const [level, setLevel] = useState(0)
   const handle = useRef<ListeningHandle | null>(null)
   const unfinished = latestUnfinishedSession()
 
@@ -45,6 +56,7 @@ export function HomePage() {
     }
     cancelSpeech()
     setNotice('')
+    setNoticeDetail('')
     setHeard('')
     setListening(true)
     handle.current = startListening(
@@ -56,9 +68,16 @@ export function HomePage() {
       },
       (message) => {
         setListening(false)
-        setNotice(message)
+        setNotice(voiceErrorText(message, language))
       },
-      { onPartial: setHeard, onEnd: () => setListening(false) },
+      {
+        onPartial: setHeard,
+        onEnd: () => setListening(false),
+        onLevel: setLevel,
+        onNothingHeard: (reason, detail) => { setHeard(''); setNotice(nothingHeardText(reason, language)); setNoticeDetail(detail ?? '') },
+        onTranscribing: () => setHeard(voiceErrorText('VOICE_WORKING', language)),
+        onModelProgress: (p) => setHeard(voiceModelText(p, language)),
+      },
     )
     if (!handle.current) setListening(false)
   }
@@ -88,9 +107,11 @@ export function HomePage() {
             {listening && <span className="absolute inset-0 animate-ping rounded-full bg-danger/40" aria-hidden="true" />}
             <Mic className="relative h-14 w-14" aria-hidden="true" />
           </button>
+          {listening && <LevelBar level={level} />}
           <p className="mt-4 text-xl font-semibold text-ink">{listening ? ui.home.micListening : ui.home.micIdle}</p>
           <p className="mt-1 text-base text-muted">{heard ? `“${heard}”` : ui.home.micHint}</p>
           {notice && <p className="mt-2 max-w-md text-sm text-danger">{notice}</p>}
+          {notice && noticeDetail && <p className="mt-1 text-[10px] text-gray-400">({noticeDetail})</p>}
           <button type="button" onClick={() => speak(`${ui.home.title} ${ui.home.micHint}`, languageLocale[language])} className="mt-2 text-sm text-brand underline-offset-4 hover:underline">
             🔊 {ui.guided.repeat}
           </button>

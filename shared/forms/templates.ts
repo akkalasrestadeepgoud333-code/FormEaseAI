@@ -193,7 +193,7 @@ const AADHAAR: FormTemplate = {
       when: { field: 'purpose', equals: 'Update' },
       labels: L('Aadhaar number', 'ఆధార్ నంబర్', 'आधार नंबर'),
       questions: L('Please tell me your 12-digit Aadhaar number, slowly.', 'దయచేసి మీ 12 అంకెల ఆధార్ నంబర్ నెమ్మదిగా చెప్పండి.', 'कृपया अपना 12 अंकों का आधार नंबर धीरे-धीरे बताइए।'),
-      why: L('For an update, UIDAI needs to know which Aadhaar to change. It stays only on your device and in your PDF.', 'అప్‌డేట్‌కు ఏ ఆధార్ మార్చాలో UIDAIకి తెలియాలి. ఇది మీ పరికరంలో, మీ PDFలో మాత్రమే ఉంటుంది.', 'अपडेट के लिए UIDAI को पता होना चाहिए कि कौन सा आधार बदलना है। यह सिर्फ़ आपके डिवाइस और PDF में रहता है।'),
+      why: L('For an update, UIDAI needs to know which Aadhaar to change. We do not save it or send it to the AI. It goes only into your PDF.', 'అప్‌డేట్‌కు ఏ ఆధార్ మార్చాలో UIDAIకి తెలియాలి. దీన్ని మేము దాచము, AIకి పంపము. ఇది మీ PDFలో మాత్రమే వస్తుంది.', 'अपडेट के लिए UIDAI को पता होना चाहिए कि कौन सा आधार बदलना है। हम इसे न सेव करते हैं, न AI को भेजते हैं। यह सिर्फ़ आपकी PDF में जाता है।'),
       example: L('2345 6789 0123', '2345 6789 0123', '2345 6789 0123'),
       confirm: true,
     },
@@ -519,6 +519,601 @@ const ID_PROOF = L('Identity proof', 'గుర్తింపు రుజు�
 const ADDRESS_PROOF = L('Address proof', 'చిరునామా రుజువు', 'पते का प्रमाण')
 const DOB_PROOF = L('Date-of-birth proof', 'పుట్టిన తేదీ రుజువు', 'जन्म तिथि का प्रमाण')
 
+// ---------------------------------------------------------------------------
+// Telangana / Andhra Pradesh MeeSeva certificate applications (Tahsildar office)
+// Built from the official application forms: Income (2019050740), Caste (2019050786),
+// Residence (2019050787) and the CDMA Death Certificate application.
+// ---------------------------------------------------------------------------
+
+/** Re-use the Aadhaar address questions (PIN first, so district and state fill themselves). */
+function addressField(id: string, extra: Partial<FormField> = {}): FormField {
+  const source = AADHAAR.fields.find((f) => f.id === id)
+  if (!source) throw new Error(`unknown address field ${id}`)
+  const { whenAny: _skip, section: _section, ...rest } = source
+  return { ...rest, ...extra }
+}
+
+const POSTAL_ADDRESS = (section?: string): FormField[] =>
+  ['pincode', 'village_town_city', 'area_locality', 'house_no', 'district', 'state'].map((id) => addressField(id, section ? { section } : {}))
+
+const GENDER = (id = 'gender', labels = L('Sex', 'లింగం', 'लिंग')): FormField => ({
+  id,
+  kind: 'choice',
+  labels,
+  options: [
+    opt('Male', L('Male', 'పురుషుడు', 'पुरुष'), ['man', 'boy', 'gents', 'm', 'మగ', 'అబ్బాయి', 'పురుష', 'आदमी', 'लड़का']),
+    opt('Female', L('Female', 'స్త్రీ', 'महिला'), ['woman', 'lady', 'girl', 'f', 'ఆడ', 'మహిళ', 'అమ్మాయి', 'स्त्री', 'औरत', 'लड़की']),
+    opt('Transgender', L('Transgender', 'ట్రాన్స్‌జెండర్', 'ट्रांसजेंडर'), ['third gender', 'trans', 'other', 'किन्नर']),
+  ],
+})
+
+const MEESEVA_URL = 'https://ts.meeseva.telangana.gov.in/'
+
+/** Questions 1–8 that every Tahsildar certificate application starts with. */
+function tahsildarBase(): FormField[] {
+  return [
+    {
+      id: 'mandal',
+      section: 'office',
+      kind: 'text',
+      labels: L('Tahsildar office (Mandal / Taluka)', 'తహసీల్దార్ కార్యాలయం (మండలం)', 'तहसीलदार कार्यालय (मंडल / तालुका)'),
+      questions: L('Which mandal is your Tahsildar office in?', 'మీ తహసీల్దార్ కార్యాలయం ఏ మండలంలో ఉంది?', 'आपका तहसीलदार कार्यालय किस मंडल में है?'),
+      why: L('The application is addressed to the Tahsildar of the mandal where your family normally lives.', 'మీ కుటుంబం సాధారణంగా నివసించే మండల తహసీల్దార్‌కు ఈ దరఖాస్తు పెడతారు.', 'यह आवेदन उस मंडल के तहसीलदार को दिया जाता है जहाँ आपका परिवार सामान्य रूप से रहता है।'),
+      example: L('Hanamkonda', 'హనుమకొండ', 'Hanamkonda'),
+      maxLength: 60,
+    },
+    fullName({ section: 'applicant', labels: L('Name of the applicant in full', 'దరఖాస్తుదారుని పూర్తి పేరు', 'आवेदक का पूरा नाम') }),
+    {
+      id: 'ssid',
+      section: 'applicant',
+      kind: 'text',
+      optional: true,
+      labels: L('SSID number', 'SSID నంబర్', 'SSID नंबर'),
+      questions: L('Do you have an SSID number from the family survey? Tell me the number, or say skip.', 'కుటుంబ సర్వే నుంచి వచ్చిన SSID నంబర్ ఉందా? నంబర్ చెప్పండి, లేకపోతే వదిలేయండి.', 'क्या आपके पास परिवार सर्वे का SSID नंबर है? नंबर बताइए, या छोड़ो कहिए।'),
+      why: L('The office checks this number in the family survey (MPHS) records. If you do not know it, they can find it at the office.', 'కార్యాలయం ఈ నంబర్‌ను కుటుంబ సర్వే (MPHS) రికార్డుల్లో చూస్తుంది. తెలియకపోతే కార్యాలయంలో కనుగొనగలరు.', 'कार्यालय यह नंबर परिवार सर्वे (MPHS) रिकॉर्ड में जाँचता है। न पता हो तो कार्यालय में मिल सकता है।'),
+      maxLength: 30,
+    },
+    { ...GENDER(), section: 'applicant' },
+    {
+      id: 'relation_type',
+      section: 'applicant',
+      kind: 'choice',
+      labels: L("Father's / Grandfather's / Husband's name — which one", 'తండ్రి / తాత / భర్త — ఎవరి పేరు', 'पिता / दादा / पति — किसका नाम'),
+      questions: L("Whose name will you give — your father's, grandfather's or husband's?", 'ఎవరి పేరు ఇస్తారు — నాన్న, తాత లేదా భర్త?', 'आप किसका नाम देंगे — पिता, दादा या पति?'),
+      options: [
+        opt('Father', L('Father', 'నాన్న', 'पिता'), ['nanna', 'dad', 'papa', 'తండ్రి', 'पापा']),
+        opt('Grandfather', L('Grandfather', 'తాత', 'दादा'), ['grand father', 'thatha', 'తాతయ్య', 'दादाजी']),
+        opt('Husband', L('Husband', 'భర్త', 'पति'), ['husband', 'భర్త', 'पति']),
+      ],
+    },
+    fullName({
+      id: 'relative_name',
+      section: 'applicant',
+      labels: L("Father's / Grandfather's / Husband's name", 'తండ్రి / తాత / భర్త పేరు', 'पिता / दादा / पति का नाम'),
+      questions: L('What is their full name?', 'వారి పూర్తి పేరు ఏమిటి?', 'उनका पूरा नाम क्या है?'),
+      why: L('The certificate shows you as son, daughter or wife of this person.', 'సర్టిఫికెట్‌లో మీరు వీరి కుమారుడు / కుమార్తె / భార్య అని ఉంటుంది.', 'प्रमाण पत्र में आपको इनका बेटा, बेटी या पत्नी लिखा जाता है।'),
+    }),
+    {
+      id: 'relative_ssid',
+      section: 'applicant',
+      kind: 'text',
+      optional: true,
+      labels: L("Their SSID number", 'వారి SSID నంబర్', 'उनका SSID नंबर'),
+      questions: L('Their SSID number, if you know it. Otherwise say skip.', 'వారి SSID నంబర్ తెలిస్తే చెప్పండి, లేకపోతే వదిలేయండి.', 'उनका SSID नंबर पता हो तो बताइए, नहीं तो छोड़ो कहिए।'),
+      maxLength: 30,
+    },
+    ...POSTAL_ADDRESS('address'),
+    {
+      id: 'same_residence',
+      section: 'address',
+      kind: 'yesno',
+      labels: L('Ordinary place of residence is the same as postal address', 'సాధారణ నివాసం పై చిరునామానే', 'सामान्य निवास यही डाक पता है'),
+      questions: L('Do you and your family normally live at this same address? Say yes or no.', 'మీరు, మీ కుటుంబం సాధారణంగా ఇదే చిరునామాలో ఉంటారా? అవును లేదా కాదు అనండి.', 'क्या आप और आपका परिवार आमतौर पर इसी पते पर रहते हैं? हाँ या नहीं कहिए।'),
+    },
+    {
+      id: 'ordinary_residence',
+      section: 'address',
+      kind: 'text',
+      when: { field: 'same_residence', equals: 'No' },
+      labels: L('Ordinary place of residence', 'సాధారణ నివాస స్థలం', 'सामान्य निवास स्थान'),
+      questions: L('Where do you normally live? Tell me the village or town, mandal and district.', 'మీరు సాధారణంగా ఎక్కడ ఉంటారు? గ్రామం లేదా పట్టణం, మండలం, జిల్లా చెప్పండి.', 'आप आमतौर पर कहाँ रहते हैं? गाँव या शहर, मंडल और ज़िला बताइए।'),
+      maxLength: 150,
+    },
+    dateOfBirth({
+      section: 'applicant',
+      optional: true,
+      questions: L("What is your date of birth? If you don't know it, say skip.", 'మీ పుట్టిన తేదీ ఏమిటి? తెలియకపోతే వదిలేయండి.', 'आपकी जन्म तिथि क्या है? पता न हो तो छोड़ो कहिए।'),
+      why: L('The form asks for age and date of birth. If you do not know the exact date, the approximate year of birth is accepted.', 'ఫారమ్‌లో వయస్సు, పుట్టిన తేదీ అడుగుతారు. సరైన తేదీ తెలియకపోతే సుమారు పుట్టిన సంవత్సరం సరిపోతుంది.', 'फ़ॉर्म में उम्र और जन्म तिथि पूछी जाती है। सही तारीख न पता हो तो लगभग जन्म वर्ष चलेगा।'),
+    }),
+    {
+      id: 'approx_birth_year',
+      section: 'applicant',
+      kind: 'number',
+      maxLength: 4,
+      when: { field: '_skip_date_of_birth', equals: '1' },
+      labels: L('Approximate year of birth', 'సుమారు పుట్టిన సంవత్సరం', 'लगभग जन्म वर्ष'),
+      questions: L('No problem. About which year were you born? For example 1985.', 'పర్వాలేదు. సుమారు ఏ సంవత్సరంలో పుట్టారు? ఉదా. 1985.', 'कोई बात नहीं। लगभग किस साल पैदा हुए थे? जैसे 1985।'),
+    },
+  ]
+}
+
+const TAHSILDAR_SECTIONS = [
+  { id: 'office', labels: L('To the Tahsildar', 'తహసీల్దార్‌కు', 'तहसीलदार को') },
+  { id: 'applicant', labels: L('1–5, 8. Applicant', '1–5, 8. దరఖాస్తుదారు', '1–5, 8. आवेदक') },
+  { id: 'address', labels: L('6–7. Address', '6–7. చిరునామా', '6–7. पता') },
+  { id: 'details', labels: L('9–11. Certificate details', '9–11. సర్టిఫికెట్ వివరాలు', '9–11. प्रमाण पत्र विवरण') },
+  { id: 'declaration', labels: L('Declaration', 'ప్రకటన', 'घोषणा') },
+]
+
+const IPC_DECLARATION: FormField = {
+  id: 'declaration',
+  section: 'declaration',
+  kind: 'consent',
+  labels: L('Declaration', 'ప్రకటన', 'घोषणा'),
+  questions: L(
+    'Last step. Do you declare that all this information is true? Giving false information is punishable under the law (IPC sections 199 and 200, as printed on the form). Say yes to agree.',
+    'చివరి దశ. ఈ సమాచారం అంతా నిజమని ప్రకటిస్తున్నారా? తప్పుడు సమాచారం ఇస్తే చట్ట ప్రకారం శిక్ష ఉంటుంది (ఫారమ్‌లో ఉన్నట్లు IPC సెక్షన్లు 199, 200). అంగీకరిస్తే అవును అనండి.',
+    'आख़िरी चरण। क्या आप घोषणा करते हैं कि यह सारी जानकारी सही है? गलत जानकारी देना कानून के तहत दंडनीय है (फ़ॉर्म में लिखी IPC धारा 199 और 200)। सहमत हों तो हाँ कहिए।',
+  ),
+}
+
+const RATION_CARD: FormField = {
+  id: 'ration_card',
+  section: 'details',
+  kind: 'yesno',
+  labels: L('Ration card copy available', 'రేషన్ కార్డు కాపీ ఉంది', 'राशन कार्ड की कॉपी है'),
+  questions: L('Do you have your family ration card? A copy is attached with the application.', 'మీ కుటుంబ రేషన్ కార్డు ఉందా? దరఖాస్తుతో కాపీ జతచేయాలి.', 'क्या आपके पास परिवार का राशन कार्ड है? आवेदन के साथ इसकी कॉपी लगती है।'),
+  why: L('The office uses the ration card to check that your family lives in this mandal.', 'మీ కుటుంబం ఈ మండలంలో ఉంటుందని రేషన్ కార్డుతో కార్యాలయం నిర్ధారిస్తుంది.', 'कार्यालय राशन कार्ड से जाँचता है कि आपका परिवार इसी मंडल में रहता है।'),
+}
+
+const MEESEVA_STEPS = {
+  en: [
+    'Take this PDF to any MeeSeva centre (or apply at ts.meeseva.telangana.gov.in; in Andhra Pradesh use ap.meeseva.gov.in). Sign it at the centre.',
+    'Carry the originals and one photocopy of your ration card, Aadhaar and any proof you mentioned.',
+    'Pay the MeeSeva fee only at the counter and keep the receipt with the application number.',
+    'The Tahsildar office verifies the details (sometimes with a field visit). You get an SMS when the certificate is ready to download or collect.',
+  ],
+  te: [
+    'ఈ PDFను ఏదైనా మీసేవ కేంద్రానికి తీసుకెళ్లండి (లేదా ts.meeseva.telangana.gov.inలో దరఖాస్తు చేయండి; ఆంధ్రప్రదేశ్‌లో ap.meeseva.gov.in). కేంద్రంలో సంతకం చేయండి.',
+    'రేషన్ కార్డు, ఆధార్, మీరు చెప్పిన రుజువుల ఒరిజినల్స్, ఒక్కో జిరాక్స్ తీసుకెళ్లండి.',
+    'మీసేవ ఫీజు కౌంటర్‌లో మాత్రమే చెల్లించి, దరఖాస్తు నంబర్ ఉన్న రసీదు ఉంచుకోండి.',
+    'తహసీల్దార్ కార్యాలయం వివరాలు ధృవీకరిస్తుంది (కొన్నిసార్లు ఇంటికి వస్తారు). సర్టిఫికెట్ సిద్ధమైనప్పుడు SMS వస్తుంది.',
+  ],
+  hi: [
+    'यह PDF किसी भी मीसेवा केंद्र पर ले जाएँ (या ts.meeseva.telangana.gov.in पर आवेदन करें; आंध्र प्रदेश में ap.meeseva.gov.in)। केंद्र पर हस्ताक्षर करें।',
+    'राशन कार्ड, आधार और बताए गए प्रमाणों के ओरिजिनल और एक-एक फ़ोटोकॉपी साथ ले जाएँ।',
+    'मीसेवा शुल्क सिर्फ़ काउंटर पर दें और आवेदन नंबर वाली रसीद रखें।',
+    'तहसीलदार कार्यालय जानकारी की जाँच करता है (कभी-कभी घर आकर)। प्रमाण पत्र तैयार होने पर SMS आता है।',
+  ],
+}
+
+const INCOME_CERTIFICATE: FormTemplate = {
+  key: 'income-certificate',
+  title: L('Income certificate', 'ఆదాయ ధృవీకరణ పత్రం', 'आय प्रमाण पत्र'),
+  summary: L('Tahsildar / MeeSeva application for an income certificate.', 'తహసీల్దార్ / మీసేవ ఆదాయ ధృవీకరణ పత్రం దరఖాస్తు.', 'तहसीलदार / मीसेवा आय प्रमाण पत्र आवेदन।'),
+  source_url: MEESEVA_URL,
+  official_form_name: 'Form of Application for Issue of Certificate relating to Income (Tahsildar / MeeSeva)',
+  sections: TAHSILDAR_SECTIONS,
+  fields: [
+    ...tahsildarBase(),
+    {
+      id: 'purpose',
+      section: 'details',
+      kind: 'choice',
+      labels: L('9. Purpose of income certificate', '9. ఆదాయ ధృవీకరణ పత్రం ఎందుకు', '9. आय प्रमाण पत्र का उद्देश्य'),
+      questions: L('Why do you need the income certificate — scholarship or fee reimbursement, a job, a loan, a government scheme, or something else?', 'ఆదాయ ధృవీకరణ పత్రం ఎందుకు కావాలి — స్కాలర్‌షిప్ / ఫీజు రీయింబర్స్‌మెంట్, ఉద్యోగం, లోన్, ప్రభుత్వ పథకం, లేక ఇంకేదైనా?', 'आय प्रमाण पत्र किसलिए चाहिए — छात्रवृत्ति / फ़ीस प्रतिपूर्ति, नौकरी, लोन, सरकारी योजना, या कुछ और?'),
+      options: [
+        opt('Scholarship / fee reimbursement', L('Scholarship / fee reimbursement', 'స్కాలర్‌షిప్ / ఫీజు రీయింబర్స్‌మెంట్', 'छात्रवृत्ति / फ़ीस प्रतिपूर्ति'), ['scholarship', 'fee', 'education', 'study', 'college', 'school', 'స్కాలర్', 'ఫీజు', 'చదువు', 'छात्रवृत्ति', 'पढ़ाई', 'फ़ीस']),
+        opt('Employment', L('Job', 'ఉద్యోగం', 'नौकरी'), ['job', 'employment', 'work', 'ఉద్యోగ', 'नौकरी']),
+        opt('Bank loan', L('Bank loan', 'బ్యాంక్ లోన్', 'बैंक लोन'), ['loan', 'bank', 'లోన్', 'రుణం', 'लोन', 'ऋण']),
+        opt('Government scheme', L('Government scheme / pension', 'ప్రభుత్వ పథకం / పింఛన్', 'सरकारी योजना / पेंशन'), ['scheme', 'pension', 'welfare', 'పథకం', 'పింఛన్', 'योजना', 'पेंशन']),
+        opt('Other', L('Other', 'ఇతరం', 'अन्य')),
+      ],
+    },
+    {
+      id: 'annual_income',
+      section: 'details',
+      kind: 'number',
+      maxLength: 9,
+      labels: L('10. Income claimed per year (₹, as per ration card)', '10. సంవత్సర ఆదాయం (₹, రేషన్ కార్డు ప్రకారం)', '10. वार्षिक आय (₹, राशन कार्ड के अनुसार)'),
+      questions: L("What is your family's total income in one year, in rupees?", 'మీ కుటుంబం మొత్తం సంవత్సర ఆదాయం ఎన్ని రూపాయలు?', 'आपके परिवार की कुल सालाना आय कितने रुपये है?'),
+      why: L('This is the amount printed on the certificate. It should match your ration card and what the officer finds.', 'సర్టిఫికెట్‌పై ఈ మొత్తమే ఉంటుంది. ఇది రేషన్ కార్డు, అధికారి విచారణతో సరిపోవాలి.', 'प्रमाण पत्र पर यही राशि लिखी जाती है। यह राशन कार्ड और अधिकारी की जाँच से मेल खानी चाहिए।'),
+      example: L('60000', '60000', '60000'),
+      confirm: true,
+    },
+    RATION_CARD,
+    {
+      id: 'land_records',
+      section: 'details',
+      kind: 'yesno',
+      labels: L('Land record (pattadar passbook) available', 'భూమి రికార్డు (పట్టాదార్ పాస్‌బుక్) ఉంది', 'ज़मीन का रिकॉर्ड (पट्टादार पासबुक) है'),
+      questions: L('Does your family own farm land with a pattadar passbook? Say yes or no.', 'మీ కుటుంబానికి పట్టాదార్ పాస్‌బుక్ ఉన్న భూమి ఉందా? అవును లేదా కాదు అనండి.', 'क्या आपके परिवार के पास पट्टादार पासबुक वाली ज़मीन है? हाँ या नहीं कहिए।'),
+    },
+    IPC_DECLARATION,
+  ],
+  next_steps: MEESEVA_STEPS,
+}
+
+const CASTE_CERTIFICATE: FormTemplate = {
+  key: 'caste-certificate',
+  title: L('Caste certificate (SC / ST / BC)', 'కుల ధృవీకరణ పత్రం (SC / ST / BC)', 'जाति प्रमाण पत्र (SC / ST / BC)'),
+  summary: L('Tahsildar / MeeSeva application for a caste certificate.', 'తహసీల్దార్ / మీసేవ కుల ధృవీకరణ పత్రం దరఖాస్తు.', 'तहसीलदार / मीसेवा जाति प्रमाण पत्र आवेदन।'),
+  source_url: MEESEVA_URL,
+  official_form_name: 'Form of Application for Issue of Caste Certificate relating to Scheduled Caste / Scheduled Tribe / Backward Classes',
+  sections: TAHSILDAR_SECTIONS,
+  fields: [
+    ...tahsildarBase(),
+    {
+      id: 'previous_certificate',
+      section: 'details',
+      kind: 'yesno',
+      labels: L('9. Caste certificate issued in the past', '9. గతంలో కుల ధృవీకరణ పత్రం వచ్చిందా', '9. पहले जाति प्रमाण पत्र मिला था'),
+      questions: L('Were you given a caste certificate before, by any office? Say yes or no.', 'మీకు గతంలో ఏదైనా కార్యాలయం కుల ధృవీకరణ పత్రం ఇచ్చిందా? అవును లేదా కాదు అనండి.', 'क्या आपको पहले किसी कार्यालय से जाति प्रमाण पत्र मिला था? हाँ या नहीं कहिए।'),
+      why: L('If yes, attach a copy — it makes verification much faster.', 'ఉంటే, దాని కాపీ జతచేయండి — ధృవీకరణ త్వరగా అవుతుంది.', 'अगर हाँ, तो उसकी कॉपी लगाएँ — जाँच जल्दी होती है।'),
+    },
+    {
+      id: 'category',
+      section: 'details',
+      kind: 'choice',
+      labels: L('10. Category claimed', '10. కోరుతున్న వర్గం', '10. दावा की गई श्रेणी'),
+      questions: L('Which category — SC, ST, or BC? For BC, also say the group: A, B, C, D or E.', 'ఏ వర్గం — SC, ST, లేక BC? BC అయితే గ్రూప్ కూడా చెప్పండి: A, B, C, D లేదా E.', 'कौन सी श्रेणी — SC, ST, या BC? BC हो तो ग्रुप भी बताइए: A, B, C, D या E।'),
+      options: [
+        opt('SC', L('SC (Scheduled Caste)', 'SC (షెడ్యూల్డ్ కులం)', 'SC (अनुसूचित जाति)'), ['sc', 'scheduled caste', 'ఎస్సీ', 'एससी', 'अनुसूचित जाति']),
+        opt('ST', L('ST (Scheduled Tribe)', 'ST (షెడ్యూల్డ్ తెగ)', 'ST (अनुसूचित जनजाति)'), ['st', 'scheduled tribe', 'tribal', 'ఎస్టీ', 'గిరిజన', 'एसटी', 'जनजाति']),
+        opt('BC-A', L('BC-A', 'BC-A', 'BC-A'), ['bc a', 'bca', 'బీసీ ఏ', 'बीसी ए']),
+        opt('BC-B', L('BC-B', 'BC-B', 'BC-B'), ['bc b', 'bcb', 'బీసీ బీ', 'बीसी बी']),
+        opt('BC-C', L('BC-C', 'BC-C', 'BC-C'), ['bc c', 'bcc', 'బీసీ సీ', 'बीसी सी']),
+        opt('BC-D', L('BC-D', 'BC-D', 'BC-D'), ['bc d', 'bcd', 'బీసీ డీ', 'बीसी डी']),
+        opt('BC-E', L('BC-E', 'BC-E', 'BC-E'), ['bc e', 'bce', 'బీసీ ఈ', 'बीसी ई']),
+      ],
+    },
+    {
+      id: 'caste_name',
+      section: 'details',
+      kind: 'text',
+      labels: L('10. Caste / sub-caste claimed', '10. కులం / ఉపకులం', '10. जाति / उपजाति'),
+      questions: L('What is the name of your caste and sub-caste?', 'మీ కులం, ఉపకులం పేరు ఏమిటి?', 'आपकी जाति और उपजाति का नाम क्या है?'),
+      why: L('The exact caste name is printed on the certificate, so say it as written in your family records.', 'సర్టిఫికెట్‌పై కులం పేరు అలాగే ఉంటుంది, కాబట్టి మీ కుటుంబ రికార్డుల్లో ఉన్నట్లు చెప్పండి.', 'प्रमाण पत्र पर जाति का नाम वैसा ही छपता है, इसलिए परिवार के रिकॉर्ड में जैसा लिखा है वैसा बताइए।'),
+      maxLength: 60,
+    },
+    {
+      id: 'education_certificate',
+      section: 'details',
+      kind: 'yesno',
+      labels: L('11. School certificate showing caste available', '11. కులం ఉన్న స్కూల్ సర్టిఫికెట్ ఉంది', '11. जाति वाला स्कूल प्रमाण पत्र है'),
+      questions: L('Do you have a school certificate — like the Transfer Certificate or study certificate — that shows your caste?', 'మీ కులం ఉన్న స్కూల్ సర్టిఫికెట్ — TC లేదా స్టడీ సర్టిఫికెట్ — ఉందా?', 'क्या आपके पास ऐसा स्कूल प्रमाण पत्र है — जैसे TC या अध्ययन प्रमाण पत्र — जिसमें जाति लिखी हो?'),
+      why: L('The officer checks the caste on your Transfer Certificate (school leaving certificate).', 'అధికారి మీ TC (స్కూల్ లీవింగ్ సర్టిఫికెట్)లో కులాన్ని తనిఖీ చేస్తారు.', 'अधिकारी आपके TC (स्कूल छोड़ने के प्रमाण पत्र) में जाति जाँचते हैं।'),
+    },
+    RATION_CARD,
+    IPC_DECLARATION,
+  ],
+  next_steps: MEESEVA_STEPS,
+}
+
+const RESIDENCE_CERTIFICATE: FormTemplate = {
+  key: 'residence-certificate',
+  title: L('Residence certificate', 'నివాస ధృవీకరణ పత్రం', 'निवास प्रमाण पत्र'),
+  summary: L('Tahsildar / MeeSeva application for a residence certificate.', 'తహసీల్దార్ / మీసేవ నివాస ధృవీకరణ పత్రం దరఖాస్తు.', 'तहसीलदार / मीसेवा निवास प्रमाण पत्र आवेदन।'),
+  source_url: MEESEVA_URL,
+  official_form_name: 'Form of Application for Issue of Certificate relating to Residence (Tahsildar / MeeSeva)',
+  sections: TAHSILDAR_SECTIONS,
+  fields: [
+    ...tahsildarBase(),
+    {
+      id: 'purpose',
+      section: 'details',
+      kind: 'choice',
+      labels: L('9. Purpose of residence certificate', '9. నివాస ధృవీకరణ పత్రం ఎందుకు', '9. निवास प्रमाण पत्र का उद्देश्य'),
+      questions: L('Why do you need the residence certificate — education, a job, passport, bank, or something else?', 'నివాస ధృవీకరణ పత్రం ఎందుకు కావాలి — చదువు, ఉద్యోగం, పాస్‌పోర్ట్, బ్యాంక్, లేక ఇంకేదైనా?', 'निवास प्रमाण पत्र किसलिए चाहिए — पढ़ाई, नौकरी, पासपोर्ट, बैंक, या कुछ और?'),
+      options: [
+        opt('Education', L('Education / admission', 'చదువు / అడ్మిషన్', 'पढ़ाई / दाख़िला'), ['education', 'admission', 'college', 'school', 'scholarship', 'చదువు', 'అడ్మిషన్', 'पढ़ाई', 'दाख़िला']),
+        opt('Employment', L('Job', 'ఉద్యోగం', 'नौकरी'), ['job', 'employment', 'ఉద్యోగ', 'नौकरी']),
+        opt('Passport', L('Passport', 'పాస్‌పోర్ట్', 'पासपोर्ट'), ['passport']),
+        opt('Bank', L('Bank', 'బ్యాంక్', 'बैंक'), ['bank', 'account', 'loan']),
+        opt('Other', L('Other', 'ఇతరం', 'अन्य')),
+      ],
+    },
+    {
+      id: 'years_at_address',
+      section: 'details',
+      kind: 'number',
+      maxLength: 3,
+      labels: L('10. Living at this address for (years)', '10. ఈ చిరునామాలో ఎన్ని సంవత్సరాలుగా', '10. इस पते पर कितने साल से'),
+      questions: L('For how many years have you lived at this address?', 'ఈ చిరునామాలో ఎన్ని సంవత్సరాలుగా ఉంటున్నారు?', 'आप कितने साल से इस पते पर रह रहे हैं?'),
+      example: L('12', '12', '12'),
+    },
+    {
+      id: 'residence_proof',
+      section: 'details',
+      kind: 'choice',
+      labels: L('Proof of residence enclosed', 'జతచేసే నివాస రుజువు', 'संलग्न निवास प्रमाण'),
+      questions: L('Which proof will you attach — ration card, telephone bill, bank passbook, or property tax notice?', 'ఏ రుజువు జతచేస్తారు — రేషన్ కార్డు, ఫోన్ బిల్లు, బ్యాంక్ పాస్‌బుక్, లేక ఇంటి పన్ను నోటీసు?', 'कौन सा प्रमाण लगाएँगे — राशन कार्ड, फ़ोन बिल, बैंक पासबुक, या संपत्ति कर नोटिस?'),
+      options: [
+        opt('Ration card', L('Ration card', 'రేషన్ కార్డు', 'राशन कार्ड'), ['ration', 'రేషన్', 'राशन']),
+        opt('Telephone bill', L('Telephone bill', 'ఫోన్ బిల్లు', 'फ़ोन बिल'), ['phone bill', 'telephone', 'landline', 'ఫోన్', 'फोन']),
+        opt('Bank passbook', L('Bank passbook', 'బ్యాంక్ పాస్‌బుక్', 'बैंक पासबुक'), ['passbook', 'bank']),
+        opt('Property tax demand notice', L('Property tax notice', 'ఇంటి పన్ను నోటీసు', 'संपत्ति कर नोटिस'), ['property tax', 'house tax', 'ఇంటి పన్ను', 'हाउस टैक्स']),
+      ],
+    },
+    IPC_DECLARATION,
+  ],
+  next_steps: MEESEVA_STEPS,
+}
+
+const DEATH_CERTIFICATE: FormTemplate = {
+  key: 'death-certificate',
+  title: L('Death certificate', 'మరణ ధృవీకరణ పత్రం', 'मृत्यु प्रमाण पत्र'),
+  summary: L('MeeSeva / CDMA application for copies of a registered death.', 'నమోదైన మరణానికి మీసేవ / CDMA ధృవీకరణ పత్రం దరఖాస్తు.', 'दर्ज मृत्यु के प्रमाण पत्र के लिए मीसेवा / CDMA आवेदन।'),
+  source_url: MEESEVA_URL,
+  official_form_name: 'Application for Death Certificate (MeeSeva / C&DMA) — write in capital letters',
+  sections: [
+    { id: 'deceased', labels: L('1–5. The person who passed away', '1–5. మరణించిన వ్యక్తి', '1–5. दिवंगत व्यक्ति') },
+    { id: 'place', labels: L('6. Place of death', '6. మరణించిన స్థలం', '6. मृत्यु का स्थान') },
+    { id: 'delivery', labels: L('7–8. Copies and delivery', '7–8. కాపీలు, డెలివరీ', '7–8. प्रतियाँ और डिलीवरी') },
+    { id: 'applicant', labels: L('Applicant', 'దరఖాస్తుదారు', 'आवेदक') },
+  ],
+  fields: [
+    {
+      id: 'circle_locality',
+      section: 'deceased',
+      kind: 'text',
+      labels: L('Circle / Locality', 'సర్కిల్ / ప్రాంతం', 'सर्कल / इलाका'),
+      questions: L("I'm sorry for your loss. We'll go slowly. First, which municipal circle or locality was the death registered in?", 'మీ నష్టానికి చింతిస్తున్నాను. నెమ్మదిగా చేద్దాం. ముందుగా, మరణం ఏ మున్సిపల్ సర్కిల్ లేదా ప్రాంతంలో నమోదైంది?', 'आपके दुख के लिए मुझे खेद है। हम धीरे-धीरे करेंगे। पहले, मृत्यु किस नगर सर्कल या इलाके में दर्ज हुई थी?'),
+      why: L('The certificate is issued only from the death records of that municipality or panchayat.', 'ఆ మున్సిపాలిటీ లేదా పంచాయతీ మరణ రికార్డుల నుంచే సర్టిఫికెట్ ఇస్తారు.', 'प्रमाण पत्र उसी नगरपालिका या पंचायत के मृत्यु रिकॉर्ड से जारी होता है।'),
+      maxLength: 60,
+    },
+    {
+      ...dateOfBirth({ id: 'date_of_death', section: 'deceased', confirm: true }),
+      labels: L('1. Date of death', '1. మరణించిన తేదీ', '1. मृत्यु की तारीख'),
+      questions: L('What was the date of death?', 'మరణించిన తేదీ ఏది?', 'मृत्यु की तारीख क्या थी?'),
+      why: L('The office searches the death register by this date.', 'కార్యాలయం ఈ తేదీతో మరణ రిజిస్టర్‌లో వెతుకుతుంది.', 'कार्यालय इसी तारीख से मृत्यु रजिस्टर में खोजता है।'),
+      example: L('3 March 2024', '3 మార్చి 2024', '3 मार्च 2024'),
+    },
+    fullName({
+      id: 'deceased_name',
+      section: 'deceased',
+      labels: L('2. Name of the deceased', '2. మరణించిన వారి పేరు', '2. दिवंगत का नाम'),
+      questions: L('What was their full name?', 'వారి పూర్తి పేరు ఏమిటి?', 'उनका पूरा नाम क्या था?'),
+      why: L('The name must match the death register exactly.', 'పేరు మరణ రిజిస్టర్‌తో సరిగ్గా సరిపోవాలి.', 'नाम मृत्यु रजिस्टर से बिल्कुल मेल खाना चाहिए।'),
+    }),
+    { ...GENDER('deceased_gender', L('3. Sex of the deceased', '3. మరణించిన వారి లింగం', '3. दिवंगत का लिंग')), section: 'deceased', questions: L('Were they male or female?', 'వారు పురుషుడా, స్త్రీనా?', 'वे पुरुष थे या महिला?') },
+    fullName({ id: 'deceased_father', section: 'deceased', labels: L('4. Name of the father of the deceased', '4. మరణించిన వారి తండ్రి పేరు', '4. दिवंगत के पिता का नाम'), questions: L("What was their father's name?", 'వారి తండ్రి పేరు ఏమిటి?', 'उनके पिता का नाम क्या था?') }),
+    fullName({ id: 'deceased_mother', section: 'deceased', labels: L('5. Name of the mother', '5. తల్లి పేరు', '5. माता का नाम'), questions: L("And their mother's name?", 'వారి తల్లి పేరు?', 'और उनकी माता का नाम?') }),
+    {
+      id: 'place_type',
+      section: 'place',
+      kind: 'choice',
+      labels: L('6. Place of death', '6. మరణించిన స్థలం', '6. मृत्यु का स्थान'),
+      questions: L('Where did the death happen — in a hospital, at home, or somewhere else?', 'మరణం ఎక్కడ జరిగింది — ఆసుపత్రిలో, ఇంట్లో, లేక వేరే చోట?', 'मृत्यु कहाँ हुई — अस्पताल में, घर पर, या कहीं और?'),
+      options: [
+        opt('Hospital', L('Hospital / institution', 'ఆసుపత్రి / సంస్థ', 'अस्पताल / संस्था'), ['hospital', 'clinic', 'nursing home', 'ఆసుపత్రి', 'హాస్పిటల్', 'अस्पताल']),
+        opt('House', L('At home', 'ఇంట్లో', 'घर पर'), ['home', 'house', 'ఇంట్లో', 'ఇల్లు', 'घर']),
+        opt('Other', L('Other place', 'వేరే చోట', 'कहीं और'), ['other', 'road', 'accident', 'వేరే', 'और', 'रास्ते']),
+      ],
+    },
+    { id: 'hospital_name', section: 'place', kind: 'text', when: { field: 'place_type', equals: 'Hospital' }, labels: L('a) Hospital / institution name', 'a) ఆసుపత్రి / సంస్థ పేరు', 'a) अस्पताल / संस्था का नाम'), questions: L('What is the name of the hospital, and which town?', 'ఆసుపత్రి పేరు, ఏ ఊరు?', 'अस्पताल का नाम और कौन सा शहर?'), maxLength: 100 },
+    { id: 'house_address', section: 'place', kind: 'text', when: { field: 'place_type', equals: 'House' }, labels: L('b) House address', 'b) ఇంటి చిరునామా', 'b) घर का पता'), questions: L('What is the address of the house?', 'ఆ ఇంటి చిరునామా ఏమిటి?', 'उस घर का पता क्या है?'), maxLength: 150 },
+    { id: 'other_place', section: 'place', kind: 'text', when: { field: 'place_type', equals: 'Other' }, labels: L('c) Other place (location)', 'c) వేరే చోటు (ప్రదేశం)', 'c) अन्य स्थान'), questions: L('Where exactly did it happen?', 'సరిగ్గా ఎక్కడ జరిగింది?', 'ठीक कहाँ हुआ था?'), maxLength: 150 },
+    { id: 'copies', section: 'delivery', kind: 'number', maxLength: 2, labels: L('7. Number of copies required', '7. కావలసిన కాపీలు', '7. आवश्यक प्रतियाँ'), questions: L('How many copies do you need?', 'ఎన్ని కాపీలు కావాలి?', 'कितनी प्रतियाँ चाहिए?'), why: L('Banks, insurance and property transfers each usually keep one copy.', 'బ్యాంక్, బీమా, ఆస్తి బదిలీలకు ఒక్కోటి కాపీ తీసుకుంటారు.', 'बैंक, बीमा और संपत्ति हस्तांतरण में आमतौर पर एक-एक प्रति ली जाती है।'), example: L('3', '3', '3') },
+    { id: 'courier', section: 'delivery', kind: 'yesno', labels: L('8a. Send the certificate by courier', '8a. కొరియర్ ద్వారా పంపాలా', '8a. कूरियर से भेजें'), questions: L('Do you want the certificate sent by courier? Say yes or no.', 'సర్టిఫికెట్‌ను కొరియర్‌లో పంపాలా? అవును లేదా కాదు అనండి.', 'क्या प्रमाण पत्र कूरियर से भेजना है? हाँ या नहीं कहिए।') },
+    { id: 'courier_address', section: 'delivery', kind: 'text', when: { field: 'courier', equals: 'Yes' }, labels: L('8b. Courier name and address with PIN', '8b. కొరియర్ పేరు, చిరునామా, పిన్', '8b. कूरियर नाम और पता, पिन सहित'), questions: L('To whom and where should it be sent? Tell the name, full address and PIN code.', 'ఎవరికి, ఎక్కడికి పంపాలి? పేరు, పూర్తి చిరునామా, పిన్ కోడ్ చెప్పండి.', 'किसे और कहाँ भेजना है? नाम, पूरा पता और पिन कोड बताइए।'), maxLength: 200 },
+    fullName({ id: 'applicant_name', section: 'applicant', labels: L('Applicant name', 'దరఖాస్తుదారు పేరు', 'आवेदक का नाम'), questions: L('Now about you. What is your full name?', 'ఇప్పుడు మీ గురించి. మీ పూర్తి పేరు ఏమిటి?', 'अब आपके बारे में। आपका पूरा नाम क्या है?') }),
+    address({ id: 'applicant_address', section: 'applicant', labels: L('Applicant address', 'దరఖాస్తుదారు చిరునామా', 'आवेदक का पता') }),
+    mobile({ section: 'applicant', labels: L('Telephone / mobile number', 'ఫోన్ / మొబైల్ నంబర్', 'फ़ोन / मोबाइल नंबर') }),
+  ],
+  next_steps: {
+    en: [
+      'Take this PDF to a MeeSeva centre, or apply on the MeeSeva portal / CDMA citizen login (the form is not needed when you apply online yourself).',
+      'The certificate is issued only if the death is registered in the municipality / panchayat death records. If it was never registered, ask about late death registration.',
+      'Pay the fee only at the counter and keep the receipt.',
+    ],
+    te: [
+      'ఈ PDFను మీసేవ కేంద్రానికి తీసుకెళ్లండి, లేదా మీసేవ పోర్టల్ / CDMA సిటిజన్ లాగిన్‌లో దరఖాస్తు చేయండి (మీరే ఆన్‌లైన్‌లో చేస్తే ఫారమ్ అవసరం లేదు).',
+      'మున్సిపాలిటీ / పంచాయతీ మరణ రికార్డుల్లో నమోదై ఉంటేనే సర్టిఫికెట్ ఇస్తారు. నమోదు కాకపోతే ఆలస్య మరణ నమోదు గురించి అడగండి.',
+      'ఫీజు కౌంటర్‌లో మాత్రమే చెల్లించి రసీదు ఉంచుకోండి.',
+    ],
+    hi: [
+      'यह PDF मीसेवा केंद्र पर ले जाएँ, या मीसेवा पोर्टल / CDMA सिटिज़न लॉगिन पर आवेदन करें (खुद ऑनलाइन करने पर फ़ॉर्म ज़रूरी नहीं)।',
+      'प्रमाण पत्र तभी मिलता है जब मृत्यु नगरपालिका / पंचायत के रिकॉर्ड में दर्ज हो। दर्ज न हो तो देर से मृत्यु पंजीकरण के बारे में पूछें।',
+      'शुल्क सिर्फ़ काउंटर पर दें और रसीद रखें।',
+    ],
+  },
+}
+
+// ---------------------------------------------------------------------------
+// PAN — Form No. 93 (Income-tax Rules, 2026, rule 158), replaces Form 49A from 1 April 2026
+// ---------------------------------------------------------------------------
+
+const PAN_FORM_93: FormTemplate = {
+  key: 'pan-card',
+  title: L('PAN card (Form 93)', 'పాన్ కార్డ్ (ఫారం 93)', 'पैन कार्ड (फ़ॉर्म 93)'),
+  summary: L('New PAN for an Indian citizen — Form 93, which replaced Form 49A in April 2026.', 'భారత పౌరులకు కొత్త PAN — ఏప్రిల్ 2026 నుంచి 49A స్థానంలో ఫారం 93.', 'भारतीय नागरिक के लिए नया PAN — अप्रैल 2026 से 49A की जगह फ़ॉर्म 93।'),
+  source_url: 'https://www.incometaxindia.gov.in/en/pan',
+  official_form_name: 'Form No. 93 [See rule 158] — Application for Allotment of Permanent Account Number (Individual, citizen of India)',
+  sections: [
+    { id: 'a', labels: L('Part A — Personal information', 'భాగం A — వ్యక్తిగత సమాచారం', 'भाग A — व्यक्तिगत जानकारी') },
+    { id: 'address', labels: L('5. Residence address', '5. నివాస చిరునామా', '5. निवास का पता') },
+    { id: 'contact', labels: L('7–10. Status and contact', '7–10. స్థితి, సంప్రదింపు', '7–10. स्थिति और संपर्क') },
+    { id: 'b', labels: L('Part B — Source of income', 'భాగం B — ఆదాయ మూలం', 'भाग B — आय का स्रोत') },
+    { id: 'c', labels: L('Part C — Parents', 'భాగం C — తల్లిదండ్రులు', 'भाग C — माता-पिता') },
+    { id: 'd', labels: L('Part D — Assessing Officer', 'భాగం D — అసెసింగ్ ఆఫీసర్', 'भाग D — निर्धारण अधिकारी') },
+    { id: 'g', labels: L('Part G — Documents and declaration', 'భాగం G — పత్రాలు, ప్రకటన', 'भाग G — दस्तावेज़ और घोषणा') },
+  ],
+  fields: [
+    fullName({
+      section: 'a',
+      splitName: true,
+      labels: L('1A. Name (first, middle, last — no initials)', '1A. పేరు (మొదటి, మధ్య, చివరి — ఇనీషియల్స్ లేకుండా)', '1A. नाम (पहला, मध्य, अंतिम — बिना इनिशियल)'),
+      questions: L('What is your full name, with every initial written out in full? For example M. S. Kandaswamy becomes Madurai Somasundram Kandaswamy.', 'ఇనీషియల్స్ అన్నీ పూర్తిగా రాసి మీ పూర్తి పేరు చెప్పండి. ఉదా. M. S. Kandaswamy అంటే Madurai Somasundram Kandaswamy.', 'हर इनिशियल को पूरा लिखकर अपना पूरा नाम बताइए। जैसे M. S. Kandaswamy यानी Madurai Somasundram Kandaswamy।'),
+      why: L('Form 93 does not allow abbreviations or titles like Shri, Smt or Dr in the name.', 'ఫారం 93లో పేరులో సంక్షిప్తాలు, శ్రీ / శ్రీమతి / డా. వంటివి అనుమతించరు.', 'फ़ॉर्म 93 में नाम में संक्षिप्त रूप या श्री, श्रीमती, डॉ जैसे शीर्षक नहीं चलते।'),
+    }),
+    fullName({
+      id: 'aadhaar_name',
+      section: 'a',
+      labels: L('1B. Name as per Aadhaar', '1B. ఆధార్ ప్రకారం పేరు', '1B. आधार के अनुसार नाम'),
+      questions: L('Now tell me your name exactly as printed on your Aadhaar card, even if it has initials.', 'ఇప్పుడు మీ ఆధార్ కార్డుపై ఉన్నట్లే పేరు చెప్పండి, ఇనీషియల్స్ ఉన్నా సరే.', 'अब अपना नाम ठीक वैसा बताइए जैसा आधार कार्ड पर छपा है, इनिशियल हों तो भी।'),
+      why: L('Your PAN card will show your name exactly as it is written on your Aadhaar, so the two must match.', 'మీ ఆధార్‌లో ఉన్నట్లే PAN కార్డుపై మీ పేరు ముద్రిస్తారు, కాబట్టి రెండూ ఒకేలా ఉండాలి.', 'PAN कार्ड पर आपका नाम ठीक वैसा ही छपेगा जैसा आधार में लिखा है, इसलिए दोनों एक जैसे होने चाहिए।'),
+    }),
+    { ...GENDER('gender', L('2. Gender', '2. లింగం', '2. लिंग')), section: 'a', questions: L('What is your gender — male, female or transgender?', 'మీ లింగం — పురుషుడు, స్త్రీ, లేక ట్రాన్స్‌జెండర్?', 'आपका लिंग — पुरुष, महिला या ट्रांसजेंडर?') },
+    dateOfBirth({ section: 'a', labels: L('3. Date of birth', '3. పుట్టిన తేదీ', '3. जन्म तिथि') }),
+    {
+      id: 'aadhaar_number',
+      section: 'a',
+      kind: 'aadhaar',
+      confirm: true,
+      labels: L('4. Aadhaar number', '4. ఆధార్ నంబర్', '4. आधार नंबर'),
+      questions: L('Please tell me your 12-digit Aadhaar number, slowly.', 'దయచేసి మీ 12 అంకెల ఆధార్ నంబర్ నెమ్మదిగా చెప్పండి.', 'कृपया अपना 12 अंकों का आधार नंबर धीरे-धीरे बताइए।'),
+      why: L('Aadhaar is mandatory on Form 93 for everyone who has one. We do not save it or send it to the AI. It goes only into your PDF.', 'ఆధార్ ఉన్న ప్రతి ఒక్కరికీ ఫారం 93లో ఇది తప్పనిసరి. దీన్ని మేము దాచము, AIకి పంపము. ఇది మీ PDFలో మాత్రమే వస్తుంది.', 'जिसके पास आधार है, उसके लिए फ़ॉर्म 93 में यह ज़रूरी है। हम इसे न सेव करते हैं, न AI को भेजते हैं। यह सिर्फ़ आपकी PDF में जाता है।'),
+    },
+    ...['pincode', 'post_office', 'village_town_city', 'street', 'house_no', 'district', 'state'].map((id) => addressField(id, { section: 'address' })),
+    {
+      id: 'residential_status',
+      section: 'contact',
+      kind: 'choice',
+      labels: L('7. Residential status', '7. నివాస స్థితి', '7. आवासीय स्थिति'),
+      questions: L('Do you live in India — a resident? Or are you a non-resident living abroad?', 'మీరు భారతదేశంలో నివసిస్తున్నారా — రెసిడెంట్? లేక విదేశాల్లో ఉండే నాన్-రెసిడెంటా?', 'क्या आप भारत में रहते हैं — रेज़िडेंट? या विदेश में रहने वाले नॉन-रेज़िडेंट हैं?'),
+      options: [
+        opt('Resident', L('Resident (I live in India)', 'రెసిడెంట్ (భారతదేశంలో ఉంటాను)', 'रेज़िडेंट (भारत में रहता/रहती हूँ)'), ['resident', 'india', 'here', 'yes', 'భారత', 'ఇక్కడే', 'भारत', 'यहीं']),
+        opt('Non Resident', L('Non-resident (NRI)', 'నాన్-రెసిడెంట్ (NRI)', 'नॉन-रेज़िडेंट (NRI)'), ['nri', 'non resident', 'abroad', 'foreign', 'విదేశ', 'विदेश']),
+        opt('Resident but Not ordinarily Resident', L('Resident but not ordinarily resident', 'రెసిడెంట్ కానీ సాధారణ నివాసి కాదు', 'रेज़िडेंट पर सामान्य निवासी नहीं'), ['rnor', 'not ordinarily']),
+      ],
+    },
+    {
+      id: 'passport_number',
+      section: 'contact',
+      kind: 'text',
+      maxLength: 12,
+      whenAny: [{ field: 'residential_status', equals: ['Non Resident', 'Resident but Not ordinarily Resident'] }],
+      labels: L('8. Passport number', '8. పాస్‌పోర్ట్ నంబర్', '8. पासपोर्ट नंबर'),
+      questions: L('What is your passport number?', 'మీ పాస్‌పోర్ట్ నంబర్ ఏమిటి?', 'आपका पासपोर्ट नंबर क्या है?'),
+      why: L('Passport number is mandatory for non-residents on Form 93.', 'ఫారం 93లో నాన్-రెసిడెంట్లకు పాస్‌పోర్ట్ నంబర్ తప్పనిసరి.', 'फ़ॉर्म 93 में नॉन-रेज़िडेंट के लिए पासपोर्ट नंबर ज़रूरी है।'),
+    },
+    mobile({ section: 'contact', labels: L('10(i). Mobile number', '10(i). మొబైల్ నంబర్', '10(i). मोबाइल नंबर'), why: L('Mobile number is mandatory on Form 93. PAN status messages come here.', 'ఫారం 93లో మొబైల్ నంబర్ తప్పనిసరి. PAN స్టేటస్ సందేశాలు ఇక్కడికి వస్తాయి.', 'फ़ॉर्म 93 में मोबाइल नंबर ज़रूरी है। PAN की जानकारी इसी पर आती है।') }),
+    email({ section: 'contact', optional: false, labels: L('10(ii). Email ID', '10(ii). ఈమెయిల్', '10(ii). ईमेल'), questions: L('What is your email address? It is required for PAN — your e-PAN is sent there.', 'మీ ఈమెయిల్ ఏమిటి? PANకు ఇది తప్పనిసరి — e-PAN అక్కడికే వస్తుంది.', 'आपका ईमेल क्या है? PAN के लिए यह ज़रूरी है — e-PAN वहीं आता है।') }),
+    {
+      id: 'income_sources',
+      section: 'b',
+      kind: 'multi',
+      labels: L('11. Source of income', '11. ఆదాయ మూలం', '11. आय का स्रोत'),
+      questions: L('Where does your income come from — salary, business, house rent, capital gains, other sources, or no income? You can say more than one.', 'మీ ఆదాయం ఎక్కడి నుంచి — జీతం, వ్యాపారం, ఇంటి అద్దె, క్యాపిటల్ గెయిన్స్, ఇతర, లేక ఆదాయం లేదు? ఒకటి కంటే ఎక్కువ చెప్పవచ్చు.', 'आपकी आय कहाँ से आती है — वेतन, व्यापार, मकान किराया, पूँजीगत लाभ, अन्य, या कोई आय नहीं? एक से ज़्यादा बता सकते हैं।'),
+      options: [
+        opt('Salary', L('Salary', 'జీతం', 'वेतन'), ['salary', 'job', 'జీతం', 'ఉద్యోగం', 'वेतन', 'तनख्वाह', 'नौकरी']),
+        opt('Business/Profession', L('Business / profession', 'వ్యాపారం / వృత్తి', 'व्यापार / पेशा'), ['business', 'shop', 'profession', 'వ్యాపారం', 'షాప్', 'व्यापार', 'दुकान']),
+        opt('House Property', L('House rent', 'ఇంటి అద్దె', 'मकान किराया'), ['rent', 'house property', 'అద్దె', 'किराया']),
+        opt('Capital Gains', L('Capital gains', 'క్యాపిటల్ గెయిన్స్', 'पूँजीगत लाभ'), ['capital gains', 'shares', 'stocks', 'షేర్లు', 'शेयर']),
+        opt('Other Sources', L('Other sources', 'ఇతర మూలాలు', 'अन्य स्रोत'), ['other', 'interest', 'farming', 'agriculture', 'వ్యవసాయం', 'खेती']),
+        opt('No Income', L('No income', 'ఆదాయం లేదు', 'कोई आय नहीं'), ['no income', 'student', 'none', 'nothing', 'ఆదాయం లేదు', 'విద్యార్థి', 'कोई आय नहीं', 'छात्र']),
+      ],
+    },
+    {
+      id: 'single_parent',
+      section: 'c',
+      kind: 'yesno',
+      labels: L('12. Mother / father is a single parent', '12. ఒంటరి తల్లి / తండ్రి', '12. एकल माता / पिता'),
+      questions: L('Were you raised by a single parent — only mother or only father? Say yes or no. If a parent passed away or the parents separated, say no.', 'మిమ్మల్ని ఒంటరి తల్లి లేదా తండ్రి మాత్రమే పెంచారా? అవును లేదా కాదు అనండి. తల్లిదండ్రుల్లో ఒకరు చనిపోయినా, విడిపోయినా కాదు అనండి.', 'क्या आपको सिर्फ़ माँ या सिर्फ़ पिता ने पाला? हाँ या नहीं कहिए। अगर माता-पिता में से किसी की मृत्यु हुई या वे अलग हुए, तो नहीं कहिए।'),
+      why: L('Form 93 needs both parents’ names, except for single-parent cases. Death, divorce or separation is not “single parent”.', 'ఒంటరి తల్లిదండ్రుల సందర్భం తప్ప, ఫారం 93లో ఇద్దరి పేర్లు కావాలి. మరణం, విడాకులు, విడిపోవడం "ఒంటరి" కాదు.', 'एकल अभिभावक को छोड़कर, फ़ॉर्म 93 में दोनों के नाम चाहिए। मृत्यु, तलाक या अलगाव "एकल" नहीं माना जाता।'),
+    },
+    {
+      id: 'single_parent_who',
+      section: 'c',
+      kind: 'choice',
+      when: { field: 'single_parent', equals: 'Yes' },
+      labels: L('Single parent is', 'ఒంటరి తల్లి / తండ్రి ఎవరు', 'एकल अभिभावक कौन'),
+      questions: L('Is that your mother or your father?', 'వారు మీ అమ్మా, నాన్నా?', 'वह आपकी माँ हैं या पिता?'),
+      options: [
+        opt('Mother', L('Mother', 'అమ్మ', 'माँ'), ['amma', 'mom', 'తల్లి', 'माता', 'मां']),
+        opt('Father', L('Father', 'నాన్న', 'पिता'), ['nanna', 'dad', 'తండ్రి', 'पापा']),
+      ],
+    },
+    fullName({
+      id: 'father_name',
+      section: 'c',
+      splitName: true,
+      whenAny: [{ field: 'single_parent', equals: 'No' }, { field: 'single_parent_who', equals: 'Father' }],
+      labels: L("13. Father's name", '13. తండ్రి పేరు', '13. पिता का नाम'),
+      questions: L("What is your father's full name?", 'మీ నాన్న పూర్తి పేరు ఏమిటి?', 'आपके पिता का पूरा नाम क्या है?'),
+      why: L("Married women also give their father's name here, not the husband's.", 'పెళ్లయిన మహిళలు కూడా ఇక్కడ తండ్రి పేరే ఇవ్వాలి, భర్త పేరు కాదు.', 'विवाहित महिलाएँ भी यहाँ पिता का नाम देती हैं, पति का नहीं।'),
+    }),
+    fullName({
+      id: 'mother_name',
+      section: 'c',
+      splitName: true,
+      whenAny: [{ field: 'single_parent', equals: 'No' }, { field: 'single_parent_who', equals: 'Mother' }],
+      labels: L("14. Mother's name", '14. తల్లి పేరు', '14. माता का नाम'),
+      questions: L("What is your mother's full name?", 'మీ అమ్మ పూర్తి పేరు ఏమిటి?', 'आपकी माता का पूरा नाम क्या है?'),
+    }),
+    {
+      id: 'card_parent',
+      section: 'c',
+      kind: 'choice',
+      when: { field: 'single_parent', equals: 'No' },
+      labels: L('15. Parent name printed on PAN card', '15. PAN కార్డుపై ముద్రించే తల్లి / తండ్రి పేరు', '15. PAN कार्ड पर छपने वाला अभिभावक नाम'),
+      questions: L("Whose name should be printed on your PAN card — father's or mother's?", 'PAN కార్డుపై ఎవరి పేరు రావాలి — నాన్నదా, అమ్మదా?', 'PAN कार्ड पर किसका नाम छपे — पिता का या माता का?'),
+      options: [
+        opt('Father', L('Father', 'నాన్న', 'पिता'), ['nanna', 'dad', 'తండ్రి', 'पापा']),
+        opt('Mother', L('Mother', 'అమ్మ', 'माँ'), ['amma', 'mom', 'తల్లి', 'माता', 'मां']),
+      ],
+    },
+    {
+      id: 'ao_code',
+      section: 'd',
+      kind: 'text',
+      optional: true,
+      maxLength: 30,
+      labels: L('16. AO code (area code, AO type, range code, AO no.)', '16. AO కోడ్', '16. AO कोड'),
+      questions: L('Do you know your AO code? It looks like HYD W 72 1. If not, say skip — the PAN centre can look it up for your PIN code.', 'మీ AO కోడ్ తెలుసా? ఇది HYD W 72 1 లా ఉంటుంది. తెలియకపోతే వదిలేయండి — PAN కేంద్రం మీ పిన్‌తో వెతుకుతుంది.', 'क्या आपको AO कोड पता है? यह HYD W 72 1 जैसा होता है। न पता हो तो छोड़ो कहिए — PAN केंद्र आपके पिन से ढूँढ देगा।'),
+      why: L('The Assessing Officer code is your tax office. It is listed on the UTIITSL and Protean websites by city and area.', 'అసెసింగ్ ఆఫీసర్ కోడ్ అంటే మీ పన్ను కార్యాలయం. UTIITSL, Protean వెబ్‌సైట్లలో నగరం, ప్రాంతం వారీగా ఉంటుంది.', 'AO कोड आपका कर कार्यालय है। यह UTIITSL और Protean वेबसाइट पर शहर और इलाके के हिसाब से मिलता है।'),
+    },
+    {
+      ...proofField('poi_document', L('23(i). Proof of identity', '23(i). గుర్తింపు రుజువు', '23(i). पहचान का प्रमाण'), ID_DOCS,
+        L('Annexure A-1 of Form 93.', 'ఫారం 93 అనుబంధం A-1.', 'फ़ॉर्म 93 का अनुलग्नक A-1।')),
+      section: 'g',
+    },
+    {
+      ...proofField('poa_document', L('23(ii). Proof of address', '23(ii). చిరునామా రుజువు', '23(ii). पते का प्रमाण'), ID_DOCS,
+        L('Annexure A-2 of Form 93. It must show the residence address you gave.', 'ఫారం 93 అనుబంధం A-2. మీరు చెప్పిన చిరునామా దానిలో ఉండాలి.', 'फ़ॉर्म 93 का अनुलग्नक A-2। इसमें आपका बताया पता होना चाहिए।')),
+      section: 'g',
+    },
+    {
+      ...proofField('dob_document', L('23(iii). Proof of date of birth', '23(iii). పుట్టిన తేదీ రుజువు', '23(iii). जन्म तिथि का प्रमाण'), DOB_DOCS,
+        L('Annexure A-3 of Form 93.', 'ఫారం 93 అనుబంధం A-3.', 'फ़ॉर्म 93 का अनुलग्नक A-3।')),
+      section: 'g',
+    },
+    {
+      id: 'declaration',
+      section: 'g',
+      kind: 'consent',
+      labels: L('Verification and declaration', 'ధృవీకరణ, ప్రకటన', 'सत्यापन और घोषणा'),
+      questions: L(
+        'Last step. Do you declare that this is true, and that you do NOT already have a PAN? Having two PANs is against the law. Say yes to agree.',
+        'చివరి దశ. ఇది నిజమని, మీకు ఇప్పటికే PAN లేదని ప్రకటిస్తున్నారా? రెండు PANలు ఉండటం చట్టవిరుద్ధం. అంగీకరిస్తే అవును అనండి.',
+        'आख़िरी चरण। क्या आप घोषणा करते हैं कि यह सही है, और आपके पास पहले से PAN नहीं है? दो PAN रखना कानून के ख़िलाफ़ है। सहमत हों तो हाँ कहिए।',
+      ),
+      why: L('Form 93 says the applicant does not possess a PAN and faces legal consequences under the Income-tax Act, 2025 if this is wrong.', 'దరఖాస్తుదారునికి PAN లేదని, తప్పైతే ఆదాయపు పన్ను చట్టం 2025 ప్రకారం చర్యలు ఉంటాయని ఫారం 93లో ఉంది.', 'फ़ॉर्म 93 के अनुसार आवेदक के पास PAN नहीं है, और गलत होने पर आयकर अधिनियम 2025 के तहत कार्रवाई होती है।'),
+    },
+  ],
+  next_steps: {
+    en: [
+      'Apply online at Protean (tinpan.proteantech.in) or UTIITSL (utiitsl.com), or take this PDF to a PAN centre. If your Aadhaar is linked to your mobile, check the free Instant e-PAN option on the Income Tax e-filing portal first.',
+      'Use two recent colour photos (4.5 cm × 3.5 cm, white background). Sign or put your left thumb across the left photo only.',
+      'Write in BLOCK LETTERS, in English, one letter per box.',
+      'Attach proof of identity (A-1), address (A-2) and date of birth (A-3). Minors and NRIs also need a Representative Assessee (Part E) — the centre will help.',
+    ],
+    te: [
+      'Protean (tinpan.proteantech.in) లేదా UTIITSL (utiitsl.com)లో ఆన్‌లైన్‌లో దరఖాస్తు చేయండి, లేదా ఈ PDFను PAN కేంద్రానికి తీసుకెళ్లండి. మీ ఆధార్ మొబైల్‌కు లింక్ అయి ఉంటే, ముందుగా ఆదాయపు పన్ను ఈ-ఫైలింగ్ పోర్టల్‌లో ఉచిత Instant e-PAN చూడండి.',
+      'రెండు తాజా కలర్ ఫోటోలు (4.5 × 3.5 సెం.మీ, తెల్ల నేపథ్యం). ఎడమ ఫోటో మీదుగా మాత్రమే సంతకం / ఎడమ బొటనవేలి ముద్ర వేయండి.',
+      'ఇంగ్లీష్ పెద్ద అక్షరాల్లో, ఒక్కో బాక్స్‌లో ఒక్క అక్షరం రాయండి.',
+      'గుర్తింపు (A-1), చిరునామా (A-2), పుట్టిన తేదీ (A-3) రుజువులు జతచేయండి. మైనర్లు, NRIలకు ప్రతినిధి (భాగం E) కూడా కావాలి — కేంద్రం సహాయం చేస్తుంది.',
+    ],
+    hi: [
+      'Protean (tinpan.proteantech.in) या UTIITSL (utiitsl.com) पर ऑनलाइन आवेदन करें, या यह PDF PAN केंद्र पर ले जाएँ। अगर आधार मोबाइल से जुड़ा है, तो पहले आयकर ई-फ़ाइलिंग पोर्टल पर मुफ़्त Instant e-PAN देखें।',
+      'दो ताज़ा रंगीन फ़ोटो (4.5 × 3.5 सेमी, सफ़ेद पृष्ठभूमि)। सिर्फ़ बाईं फ़ोटो के आर-पार हस्ताक्षर / बाएँ अंगूठे का निशान लगाएँ।',
+      'अंग्रेज़ी के बड़े अक्षरों में, हर खाने में एक अक्षर लिखें।',
+      'पहचान (A-1), पता (A-2) और जन्म तिथि (A-3) के प्रमाण लगाएँ। नाबालिग और NRI के लिए प्रतिनिधि (भाग E) भी चाहिए — केंद्र मदद करेगा।',
+    ],
+  },
+}
+
 export const TEMPLATES: FormTemplate[] = [
   AADHAAR,
   {
@@ -651,23 +1246,11 @@ export const TEMPLATES: FormTemplate[] = [
       yesReady('photo_ready', PHOTO),
     ],
   },
-  {
-    key: 'pan-card',
-    title: L('PAN card', 'పాన్ కార్డ్', 'पैन कार्ड'),
-    summary: L('Details for a new PAN (Form 49A) on NSDL / UTIITSL.', 'కొత్త PAN (ఫారం 49A) కోసం వివరాలు.', 'नए PAN (फ़ॉर्म 49A) के लिए जानकारी।'),
-    source_url: 'https://www.onlineservices.nsdl.com/paam/endUserRegisterContact.html',
-    fields: [
-      fullName(),
-      dateOfBirth(),
-      mobile(),
-      address(),
-      fullName({ id: 'father_name', labels: L("Father's name", 'తండ్రి పేరు', 'पिता का नाम'), questions: L("What is your father's full name?", 'మీ నాన్న పూర్తి పేరు ఏమిటి?', 'आपके पिता का पूरा नाम क्या है?'), why: L("PAN form 49A needs your father's name, even for married women.", 'PAN ఫారం 49Aలో తండ్రి పేరు తప్పనిసరి, పెళ్లయిన మహిళలకు కూడా.', 'PAN फ़ॉर्म 49A में पिता का नाम ज़रूरी है, विवाहित महिलाओं के लिए भी।') }),
-      idProof('identity_proof_type', ID_PROOF),
-      idProof('address_proof_type', ADDRESS_PROOF),
-      idProof('dob_proof_type', DOB_PROOF, DOB_DOCS),
-      yesReady('photo_ready', PHOTO),
-    ],
-  },
+  PAN_FORM_93,
+  INCOME_CERTIFICATE,
+  CASTE_CERTIFICATE,
+  RESIDENCE_CERTIFICATE,
+  DEATH_CERTIFICATE,
   {
     key: 'gst-registration',
     title: L('GST registration', 'జీఎస్టీ రిజిస్ట్రేషన్', 'जीएसटी पंजीकरण'),
@@ -723,6 +1306,12 @@ const ALIASES: Record<string, string> = {
   'scholarship-otr': 'scholarship',
   gst: 'gst-registration',
   pan: 'pan-card',
+  'form-93': 'pan-card',
+  income: 'income-certificate',
+  caste: 'caste-certificate',
+  community: 'caste-certificate',
+  residence: 'residence-certificate',
+  death: 'death-certificate',
 }
 
 export function resolveTemplateKey(key?: string | null): string {
@@ -742,8 +1331,12 @@ export function isKnownTemplate(key?: string | null): boolean {
 
 /** Words people use to ask for a form, in all three languages. Used to start a form from chat. */
 export const FORM_TRIGGERS: Record<string, string[]> = {
+  'income-certificate': ['income certificate', 'income proof certificate', 'ఆదాయ ధృవీకరణ', 'ఆదాయ సర్టిఫికెట్', 'ఇన్‌కమ్ సర్టిఫికెట్', 'ఇన్కమ్ సర్టిఫికెట్', 'आय प्रमाण', 'इनकम सर्टिफिकेट'],
+  'caste-certificate': ['caste certificate', 'community certificate', 'sc certificate', 'st certificate', 'bc certificate', 'కుల ధృవీకరణ', 'కుల సర్టిఫికెట్', 'క్యాస్ట్ సర్టిఫికెట్', 'जाति प्रमाण', 'कास्ट सर्टिफिकेट'],
+  'residence-certificate': ['residence certificate', 'residential certificate', 'domicile', 'నివాస ధృవీకరణ', 'రెసిడెన్స్ సర్టిఫికెట్', 'निवास प्रमाण', 'मूल निवास', 'रेजिडेंस सर्टिफिकेट'],
+  'death-certificate': ['death certificate', 'మరణ ధృవీకరణ', 'మరణ సర్టిఫికెట్', 'డెత్ సర్టిఫికెట్', 'मृत्यु प्रमाण', 'डेथ सर्टिफिकेट'],
   'aadhaar-card': ['aadhaar', 'aadhar', 'adhar', 'uidai', 'ఆధార్', 'ఆధార', 'आधार'],
-  'pan-card': ['pan card', 'pan application', 'permanent account number', 'పాన్ కార్డ్', 'పాన్ కార్డు', 'ప్యాన్', 'पैन कार्ड', 'पैन', 'पान कार्ड'],
+  'pan-card': ['pan card', 'pan application', 'permanent account number', 'form 93', 'పాన్ కార్డ్', 'పాన్ కార్డు', 'ప్యాన్', 'पैन कार्ड', 'पैन', 'पान कार्ड'],
   passport: ['passport', 'పాస్‌పోర్ట్', 'పాస్పోర్ట్', 'पासपोर्ट'],
   'learning-driving-licence': ['driving licence', 'driving license', 'learner licence', 'learner license', 'learning licence', 'llr', 'డ్రైవింగ్', 'లెర్నర్', 'లైసెన్స్', 'ड्राइविंग', 'लर्नर', 'लाइसेंस'],
   scholarship: ['scholarship', 'nsp', 'స్కాలర్‌షిప్', 'స్కాలర్షిప్', 'ఉపకార వేతనం', 'छात्रवृत्ति', 'स्कॉलरशिप'],
@@ -751,16 +1344,45 @@ export const FORM_TRIGGERS: Record<string, string[]> = {
   'gst-registration': ['gst', 'జీఎస్టీ', 'जीएसटी'],
 }
 
-const APPLY_WORDS = /\b(apply|applying|application|fill|filling|form|register|registration|enrol|enroll|get|make|need|want|new|update|change|correct|help|start|open)\b|దరఖాస్తు|అప్లై|నింప|కావాలి|కొత్త|మార్చ|అప్‌డేట్|సహాయం|ఫారమ్|ఫారం|आवेदन|अप्लाई|भर|चाहिए|बनवा|नया|बदल|अपडेट|मदद|फ़ॉर्म|फॉर्म/iu
+const APPLY_WORDS = /\b(apply|applying|application|fill|card|filling|form|register|registration|enrol|enroll|get|make|need|want|new|update|change|correct|help|start|open|kavali|kaavali|kavalandi|kavali andi|chahiye|chaiye|chahie|banwana|banvana|bharna|cheyali)\b|దరఖాస్తు|అప్లై|నింప|కావాలి|కొత్త|మార్చ|అప్‌డేట్|సహాయం|ఫారమ్|ఫారం|आवेदन|अप्लाई|भर|चाहिए|बनवा|नया|बदल|अपडेट|मदद|फ़ॉर्म|फॉर्म/iu
 
 /** Detects "I want to apply for Aadhaar" style requests. Returns a template key or null. */
+/**
+ * Speech-to-text and quick typing spell form names many ways: "Adar", "Adhar", "Aadhar",
+ * "pass port", "pen card". Rewrite them to the names the triggers know.
+ */
+export function normalizeFormNames(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[‘’]/g, "'")
+    .replace(/\b(?:a{1,2}[dt]h?a{1,2}r{1,2}|aadhaar|adhaar|aadhaar|aadar|aadaar|adaar)(?:a)?\b/g, 'aadhaar')
+    .replace(/\bpass ?po(?:r)?t\b|\bpasport\b/g, 'passport')
+    .replace(/\b(?:pen|pann|paan|pan|fan|pain|pun|ban)[\s-]+(?:card|cut|kard|cart|caught|guard|kart)\b/g, 'pan card')
+    .replace(/\bscholar ship\b|\bscholorship\b|\bscolarship\b/g, 'scholarship')
+    .replace(/\blicen[cs]e?\b|\blisence\b|\blicens\b/g, 'licence')
+    .replace(/\bcast certificate\b/g, 'caste certificate')
+    // Indian-English speech engines often hear "Aadhaar card" as "other card" / "other cut"
+    .replace(/\b(?:other|odder|adder|order|aadhaar)[\s-]+(?:card|cut|kard|cart|caught|guard)\b/g, 'aadhaar card')
+    // "fill" heard as "fall" / "feel" / "full" right next to a form name
+    .replace(/\b(aadhaar card|aadhaar|passport|pan card|certificate|form)[\s-]+(?:fall|feel|full|phil|fil)\b/g, '$1 fill')
+}
+
+/** The form a message talks about, even without "apply" words ("Aadhaar card fill"). */
+export function mentionedForm(text: string): string | null {
+  const value = normalizeFormNames(text)
+  for (const [key, triggers] of Object.entries(FORM_TRIGGERS)) {
+    if (triggers.some((t) => value.includes(t))) return key
+  }
+  return null
+}
+
 export function detectFormRequest(text: string): string | null {
-  const value = text.toLowerCase()
+  const value = normalizeFormNames(text)
   if (!APPLY_WORDS.test(value)) return null
   // Questions *about* a form ("what is the passport fee?") are not requests to fill it.
   if (/\b(fee|fees|cost|price|how much|how long|status|track|when will)\b|ఫీజు|ఎంత|ధర|शुल्क|फीस|कितना|कितने/iu.test(value)) return null
   const isQuestion = /^\s*(what|which|how|when|where|why|who|is|are|can|does|do)\b/.test(value) || value.trim().endsWith('?')
-  const strongAsk = /\b(apply|fill|help me|start|i want|i need|want to|need to|make my|get my|get a|update my|change my|correct my)\b|దరఖాస్తు చేయ|నింపాలి|కావాలి|సహాయం చేయ|आवेदन कर|भरना|चाहिए|बनवाना|मदद कर/iu.test(value)
+  const strongAsk = /\b(apply|fill|help me|start|i want|i need|want to|need to|make my|get my|get a|update my|change my|correct my|kavali|kaavali|chahiye|chaiye|banwana|bharna)\b|దరఖాస్తు చేయ|నింపాలి|కావాలి|సహాయం చేయ|आवेदन कर|भरना|चाहिए|बनवाना|मदद कर/iu.test(value)
   if (isQuestion && !strongAsk) return null
   for (const [key, triggers] of Object.entries(FORM_TRIGGERS)) {
     if (triggers.some((t) => value.includes(t))) return key

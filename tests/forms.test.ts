@@ -1,9 +1,10 @@
 // Run with: npm test
 // Unit tests for the shared form engine (no network, no AI model needed).
 import { digitsFrom, parseAnswer, parseDateValue, parseYesNo, verhoeffValid, matchOptions } from '../shared/forms/parse'
-import { deterministicTurn, detectCommand, nextField, progressOf, startTurn, visibleFields } from '../shared/forms/engine'
+import { deterministicTurn, detectCommand, nextField, parseFor, progressOf, startTurn, visibleFields } from '../shared/forms/engine'
 import { detectFormRequest, findTemplate } from '../shared/forms/templates'
 import { detectEmotion } from '../shared/forms/emotion'
+import { correctPlaces } from '../shared/forms/places'
 import type { Lang, Values } from '../shared/forms/types'
 
 let passed = 0
@@ -25,6 +26,8 @@ eq('digits hindi', digitsFrom('नौ आठ चार आठ शून्य �
 eq('digits telugu', digitsFrom('తొమ్మిది ఎనిమిది నాలుగు ఎనిమిది సున్నా ఒకటి రెండు మూడు నాలుగు ఐదు'), '9848012345')
 eq('digits devanagari numerals', digitsFrom('९८४८०१२३४५'), '9848012345')
 eq('digits telugu numerals', digitsFrom('౯౮౪౮౦౧౨౩౪౫'), '9848012345')
+eq('digits: "do" in English sentence is not 2', digitsFrom('why do you need my phone number'), '')
+eq('digits: hinglish number words', digitsFrom('nau aath chaar aath shunya ek do teen chaar paanch'), '9848012345')
 eq('digits tens', digitsFrom('ninety eight forty eight'), '9848')
 
 // --- dates
@@ -144,6 +147,177 @@ truthy('bad mobile message', bad.text.includes('10 digits'))
 
 const change = deterministicTurn({ template: aadhaar, values: en.values, message: 'change my mobile number', lang: 'en', current: null })
 eq('change jumps to mobile', change.current, 'mobile')
+
+// --- the reported bug: "630322 22 96" heard as 8 digits, then "I said 22 22"
+{
+  const atMobile = { purpose: 'Enrolment', resident_status: 'Resident Indian', full_name: 'RAVI', gender: 'Male', date_of_birth: '1995-08-15', dob_type: 'Declared' }
+  const first = deterministicTurn({ template: aadhaar, values: atMobile, message: '630322 96', lang: 'en', current: 'mobile' })
+  eq('repair: first try rejected', first.current, 'mobile')
+  truthy('repair: shows heard digits', first.text.includes('6303 2296'))
+  const second = deterministicTurn({ template: aadhaar, values: first.values, message: 'exactly like I said 22 22', lang: 'en', current: 'mobile' })
+  eq('repair: asks to confirm', second.intent, 'confirm_number')
+  truthy('repair: proposes full number', second.text.includes('63032 22296'))
+  eq('repair: yes/no buttons', second.options.map((o) => o.value), ['Yes', 'No'])
+  const third = deterministicTurn({ template: aadhaar, values: second.values, message: 'yes', lang: 'en', current: 'mobile' })
+  eq('repair: saved', third.values.mobile, '6303222296')
+  eq('repair: moves on', third.current, 'email')
+  const missed = deterministicTurn({ template: aadhaar, values: first.values, message: 'you missed 22', lang: 'te', current: 'mobile' })
+  eq('repair: short fragment', missed.values._pending_mobile, '6303222296')
+  const no = deterministicTurn({ template: aadhaar, values: second.values, message: 'no', lang: 'en', current: 'mobile' })
+  eq('repair: no -> ask again', no.current, 'mobile')
+  eq('repair: no clears guess', no.values._pending_mobile, undefined)
+  const fresh = deterministicTurn({ template: aadhaar, values: second.values, message: '6303222296', lang: 'en', current: 'mobile' })
+  eq('repair: fresh full number accepted', fresh.values.mobile, '6303222296')
+}
+
+// --- found while the AI quota was used up
+{
+  const v = { purpose: 'Enrolment', resident_status: 'Resident Indian' }
+  const multi = deterministicTurn({ template: aadhaar, values: v, message: 'my name is ravi kumar reddy and I was born on fifth may nineteen ninety', lang: 'en', current: 'full_name' })
+  eq('rules: name cut at "and"', multi.values.full_name, 'RAVI KUMAR REDDY')
+  eq('rules: dob from same sentence', multi.values.date_of_birth, '1990-05-05')
+  const q = deterministicTurn({ template: aadhaar, values: v, message: 'ఎందుకు నా పేరు కావాలి? ఇంకెవరైనా చూస్తారా?', lang: 'te', current: 'full_name' })
+  eq('rules: telugu question not saved as name', q.values.full_name, undefined)
+  eq('rules: question explains', q.intent, 'explain')
+  const hq = deterministicTurn({ template: aadhaar, values: v, message: 'मेरा नाम क्यों चाहिए?', lang: 'hi', current: 'full_name' })
+  eq('rules: hindi question not saved', hq.values.full_name, undefined)
+  const plain = deterministicTurn({ template: aadhaar, values: v, message: 'Lakshmi Devi', lang: 'en', current: 'full_name' })
+  eq('rules: plain name still fine', plain.values.full_name, 'LAKSHMI DEVI')
+}
+
+// --- the five forms built from the uploaded official PDFs
+function runForm(key: string, lang: Lang, answers: string[]) {
+  const template = findTemplate(key)
+  let values: Values = {}
+  let current: string | null = startTurn(template, values, lang).current
+  const log: string[] = []
+  for (const answer of answers) {
+    const turn = deterministicTurn({ template, values, message: answer, lang, current })
+    log.push(`[${current}] > ${answer}\n   < ${turn.text}`)
+    values = turn.values
+    current = turn.current
+    if (turn.done) break
+  }
+  return { values, current, log }
+}
+{
+  const income = runForm('income-certificate', 'en', ['Hanamkonda', 'Lakshmi Devi', 'skip', 'female', 'husband', 'Ramesh Kumar', 'skip',
+    '506001', 'Hanamkonda', 'skip', '4-12-7', 'Hanumakonda', 'Telangana', 'yes', 'skip', '1980', 'scholarship', '60000', 'yes', 'no', 'yes'])
+  eq('income: done', income.current, null)
+  eq('income: approx year used when DOB skipped', income.values.approx_birth_year, '1980')
+  eq('income: amount', income.values.annual_income, '60000')
+  eq('income: purpose', income.values.purpose, 'Scholarship / fee reimbursement')
+  if (income.current !== null) console.log(income.log.join('\n'))
+
+  const caste = runForm('caste-certificate', 'te', ['వరంగల్', 'రవి కుమార్', 'వదిలేయి', 'పురుషుడు', 'నాన్న', 'రాము', 'వదిలేయి',
+    '506002', 'వరంగల్', 'వదిలేయి', '4-12', 'వరంగల్', 'తెలంగాణ', 'అవును', '15/08/2000', 'లేదు', 'బీసీ బీ', 'పద్మశాలి', 'అవును', 'అవును', 'అవును'])
+  eq('caste: done', caste.current, null)
+  eq('caste: BC-B', caste.values.category, 'BC-B')
+  if (caste.current !== null) console.log(caste.log.join('\n'))
+
+  const residence = runForm('residence-certificate', 'hi', ['हनमकोंडा', 'Ravi Kumar', 'छोड़ो', 'पुरुष', 'पिता', 'Ramu', 'छोड़ो',
+    '506002', 'Warangal', 'छोड़ो', '4-12', 'Warangal', 'Telangana', 'नहीं', 'Kazipet, Hanamkonda mandal', '15/08/2000', 'पासपोर्ट', '12', 'राशन', 'हाँ'])
+  eq('residence: done', residence.current, null)
+  eq('residence: other residence asked', residence.values.ordinary_residence, 'KAZIPET, HANAMKONDA MANDAL')
+  if (residence.current !== null) console.log(residence.log.join('\n'))
+
+  const death = runForm('death-certificate', 'en', ['Circle 3 Warangal', '3 March 2024', 'Ramaiah', 'male', 'Venkaiah', 'Lakshmamma',
+    'hospital', 'MGM Hospital, Warangal', '3', 'yes', 'Ravi, 4-12 Gandhi Nagar, Warangal 506002', 'Ravi Kumar', '4-12 Gandhi Nagar Warangal 506002', '9848012345'])
+  eq('death: done', death.current, null)
+  eq('death: hospital branch', death.values.hospital_name, 'MGM HOSPITAL, WARANGAL')
+  eq('death: no house address asked', death.values.house_address, undefined)
+  if (death.current !== null) console.log(death.log.join('\n'))
+
+  const pan = runForm('pan-card', 'en', ['Madurai Somasundram Kandaswamy', 'M S Kandaswamy', 'male', '02/08/1975', '4991 1866 5246',
+    '500032', 'Gachibowli', 'Hyderabad', 'skip', 'Flat 101', 'Rangareddy', 'Telangana', 'resident', '9848012345', 'mk@gmail.com',
+    'salary and house rent', 'no', 'Somasundram Kandaswamy', 'Meenakshi Kandaswamy', 'father', 'skip', 'voter id', 'passport', 'birth certificate', 'yes'])
+  eq('pan: done', pan.current, null)
+  eq('pan: income multi', pan.values.income_sources, 'Salary, House Property')
+  eq('pan: no passport for resident', pan.values.passport_number, undefined)
+  if (pan.current !== null) console.log(pan.log.join('\n'))
+
+  eq('detect income te', detectFormRequest('నాకు ఆదాయ ధృవీకరణ పత్రం కావాలి'), 'income-certificate')
+  eq('detect caste hi', detectFormRequest('मुझे जाति प्रमाण पत्र चाहिए'), 'caste-certificate')
+  eq('detect death en', detectFormRequest('I need to apply for a death certificate for my father'), 'death-certificate')
+  eq('detect residence', detectFormRequest('help me apply for residence certificate'), 'residence-certificate')
+}
+
+// --- the reported bug: 13 digits said, then "just remove the last digit"
+{
+  const atAadhaar = { purpose: 'Update' }
+  const first = deterministicTurn({ template: aadhaar, values: atAadhaar, message: '2345 6789 0124 5', lang: 'en', current: 'aadhaar_number' })
+  eq('edit: 13 digits rejected', first.current, 'aadhaar_number')
+  const second = deterministicTurn({ template: aadhaar, values: first.values, message: 'just remove the last digit', lang: 'en', current: 'aadhaar_number' })
+  eq('edit: asks to confirm', second.intent, 'confirm_number')
+  truthy('edit: proposes 12 digits', second.text.includes('2345 6789 0124'))
+  const third = deterministicTurn({ template: aadhaar, values: second.values, message: 'yes', lang: 'en', current: 'aadhaar_number' })
+  eq('edit: saved', third.values.aadhaar_number, '2345 6789 0124')
+  const hi = deterministicTurn({ template: aadhaar, values: first.values, message: 'आखिरी अंक हटा दो', lang: 'hi', current: 'aadhaar_number' })
+  eq('edit: hindi remove last', hi.values._pending_aadhaar_number, '2345 6789 0124')
+  const te = deterministicTurn({ template: aadhaar, values: first.values, message: 'చివరి అంకె తీసేయండి', lang: 'te', current: 'aadhaar_number' })
+  eq('edit: telugu remove last', te.values._pending_aadhaar_number, '2345 6789 0124')
+  const firstDigit = deterministicTurn({ template: aadhaar, values: { purpose: 'Update' }, message: '9 2345 6789 0124', lang: 'en', current: 'aadhaar_number' })
+  const removeFirst = deterministicTurn({ template: aadhaar, values: firstDigit.values, message: 'delete the first digit', lang: 'en', current: 'aadhaar_number' })
+  eq('edit: remove first', removeFirst.values._pending_aadhaar_number, '2345 6789 0124')
+  const mob = deterministicTurn({ template: aadhaar, values: { purpose: 'Enrolment', resident_status: 'Resident Indian', full_name: 'RAVI', gender: 'Male', date_of_birth: '1995-08-15', dob_type: 'Declared' }, message: '63032222296', lang: 'en', current: 'mobile' })
+  const removeOne = deterministicTurn({ template: aadhaar, values: mob.values, message: 'remove one 2', lang: 'en', current: 'mobile' })
+  eq('edit: remove one repeated digit', removeOne.values._pending_mobile, '6303222296')
+}
+
+// --- misspelled form names from speech ("Let's fill Adar form.")
+eq('detect: adar', detectFormRequest("Let's fill Adar form."), 'aadhaar-card')
+eq('detect: adhar', detectFormRequest('lets fill adhar form'), 'aadhaar-card')
+eq('detect: pasport', detectFormRequest('help me with pasport'), 'passport')
+eq('detect: pen card', detectFormRequest('apply pen card'), 'pan-card')
+eq('detect: kavali', detectFormRequest('caste certificate kavali'), 'caste-certificate')
+eq('detect: "Aadhaar card fill" heard as "Other cut-fall"', detectFormRequest('Other cut-fall.'), 'aadhaar-card')
+eq('detect: "PAN card" heard as "Fan Cut"', detectFormRequest('Fan Cut apply'), 'pan-card')
+eq('detect: fee question is not a request', detectFormRequest('what is the aadhar fee?'), null)
+
+// --- navigation by voice: "move back to the first question", "change this field"
+{
+  const filled = { purpose: 'Enrolment', resident_status: 'Resident Indian', full_name: 'RAVI', gender: 'Male', date_of_birth: '1995-08-15', dob_type: 'Declared' }
+  const first = deterministicTurn({ template: aadhaar, values: filled, message: 'can you move back to the first question', lang: 'en', current: 'mobile' })
+  eq('nav: first question', first.current, 'purpose')
+  eq('nav: first keeps answers', first.values.full_name, 'RAVI')
+  const te = deterministicTurn({ template: aadhaar, values: filled, message: 'మొదటి ప్రశ్నకు వెళ్ళు', lang: 'te', current: 'mobile' })
+  eq('nav: first question te', te.current, 'purpose')
+  const hi = deterministicTurn({ template: aadhaar, values: filled, message: 'पहले सवाल पर जाओ', lang: 'hi', current: 'mobile' })
+  eq('nav: first question hi', hi.current, 'purpose')
+  const thisField = deterministicTurn({ template: aadhaar, values: filled, message: 'i wanted change this field', lang: 'en', current: 'mobile' })
+  eq('nav: change this field = last answered', thisField.current, 'dob_type')
+  const named = deterministicTurn({ template: aadhaar, values: filled, message: 'I want to change my name', lang: 'en', current: 'mobile' })
+  eq('nav: change named field', named.current, 'full_name')
+  truthy('nav: says current value', named.text.includes('RAVI'))
+  const onIt = deterministicTurn({ template: aadhaar, values: filled, message: 'change it', lang: 'en', current: 'full_name' })
+  eq('nav: change it on a filled question', onIt.current, 'full_name')
+  const purpose = deterministicTurn({ template: aadhaar, values: {}, message: 'update my address', lang: 'en', current: 'purpose' })
+  eq('nav: "update" still answers the purpose question', purpose.values.purpose, 'Update')
+  const ok = deterministicTurn({ template: aadhaar, values: filled, message: 'that is correct', lang: 'en', current: 'mobile' })
+  eq('nav: "that is correct" is not a change', ok.intent === 'change', false)
+}
+
+// --- filler around free-text answers ("its achampet" must save ACHAMPET)
+{
+  const city = aadhaar.fields.find((f) => f.id === 'village_town_city')!
+  for (const said of ['its achampet', 'It’s Achampet.', 'I live in achampet', 'we are from Achampet', 'achampet only sir', "it's called achampet"]) {
+    eq(`filler: ${said}`, parseAnswer(city, said), { ok: true, value: 'ACHAMPET' })
+  }
+  eq('filler: keeps "At post"', parseAnswer(aadhaar.fields.find((f) => f.id === 'street')!, 'At post Kondapur road').ok, true)
+}
+
+// --- place names heard by sound
+{
+  const field = (id: string) => aadhaar.fields.find((f) => f.id === id)!
+  eq('place: hyderbat', parseAnswer(field('village_town_city'), 'hyderbat'), { ok: true, value: 'HYDERABAD' })
+  eq('place: it is hyder bad', parseAnswer(field('district'), 'it is hyder bad'), { ok: true, value: 'HYDERABAD' })
+  eq('place: telengana', parseAnswer(field('state'), 'telengana'), { ok: true, value: 'TELANGANA' })
+  eq('place: secunder bad', correctPlaces('Secunder bad', { loose: true }), 'Secunderabad')
+  eq('place: address words', correctPlaces('plot 12, ameer pet, hyderbat'), 'plot 12, Ameerpet, Hyderabad')
+  eq('place: leaves colony names', correctPlaces('Road number 5, Sri Ram colony, Indira nagar'), 'Road number 5, Sri Ram colony, Indira nagar')
+  eq('place: PIN post office first', parseFor(field('village_town_city'), 'kondapoor', { _post_offices: '["KONDAPUR"]' } as Values), { ok: true, value: 'KONDAPUR' })
+  eq('place: name field untouched', parseAnswer(field('first_name') ?? aadhaar.fields.find((f) => f.kind === 'name')!, 'Hyderbat Rao').ok, true)
+}
 
 eq('next field initial', nextField(aadhaar, {})?.id, 'purpose')
 

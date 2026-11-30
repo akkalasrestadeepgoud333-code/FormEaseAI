@@ -18,6 +18,10 @@ import {
   currentFieldOf,
   deterministicTurn,
   detectCommand,
+  failedAnswerTurn,
+  heardDigits,
+  repairCandidates,
+  resolvePending,
   fieldOptions,
   findFieldByMention,
   isEmotionalAside,
@@ -121,9 +125,20 @@ function needsModel(field: FormField | null, message: string, values: Values, em
 // Prompt
 // ---------------------------------------------------------------------------
 
+// Identity numbers and contact details are never sent to an AI provider (free tiers may keep
+// prompts). The model only needs to know they are filled.
+const PRIVATE_KINDS = new Set<FormField['kind']>(['aadhaar', 'mobile_in', 'email', 'pan', 'ifsc', 'number'])
+
+/** Hides long digit runs and email addresses in earlier messages before they go to the AI. */
+export function redact(text: string): string {
+  return text
+    .replace(/[\w.%+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]')
+    .replace(/\d(?:[\s-]?\d){5,}/g, (m) => `[${m.replace(/\D/g, '').length} digits]`)
+}
+
 function fieldLine(field: FormField, values: Values, current: FormField | null): string {
   const status = values[field.id]?.trim()
-    ? `filled: ${values[field.id]}`
+    ? PRIVATE_KINDS.has(field.kind) ? 'filled (hidden for privacy)' : `filled: ${values[field.id]}`
     : values[`_skip_${field.id}`] === '1'
       ? 'skipped'
       : isRequired(field, values) ? 'EMPTY (required)' : 'empty (optional)'
@@ -153,6 +168,7 @@ Rules for "updates":
 - yesno / consent -> "Yes" or "No".
 - Names: if the person used English/Latin letters write the name in CAPITAL letters; if they spoke it in Telugu or Hindi, write it in English capital letters as it sounds (e.g. "లక్ష్మి" -> "LAKSHMI"). Remove Mr/Mrs/Dr/Shri/Smt.
 - Never guess or invent a value. If not sure, leave it out. A person saying "I don't know" is not a value.
+- Corrections of numbers: speech-to-text often drops repeated digit groups. If DIGITS ALREADY HEARD is given and the person now says only a piece ("you missed 22", "I said 22 22", "after 0322 comes 22"), rebuild the FULL number from the earlier digits plus this piece and return the full number. If you cannot rebuild it with confidence, return no update and in reply ask them to say the whole number again in small groups.
 
 Rules for "reply" (always in ${name}, simple everyday words; English words like "PIN code", "Aadhaar", "mobile" are fine):
 - If the person asked something (why is this needed, what does it mean, where do I find it, which document, fees, timings, anything): intent "question" and answer it truthfully in at most 2 sentences using the HELP and NOTES given. If you are not sure, say so and suggest checking ${template.source_url || 'the official website'}.
@@ -166,7 +182,7 @@ function contextBlock(template: FormTemplate, values: Values, current: FormField
   const visible = template.fields.filter((f) => isVisible(f, values))
   const currentBlock = current
     ? `CURRENT QUESTION: field "${current.id}" (${current.kind}) — "${questionFor(current, 'en', values)}"
-HELP for current field: ${whyFor(current, template, 'en')}${fieldOptions(current, values, 'en').length ? `\nAllowed values: ${fieldOptions(current, values, 'en').map((o) => o.value).join(' / ')}` : ''}`
+HELP for current field: ${whyFor(current, template, 'en')}${heardDigits(values, current) ? `\nDIGITS ALREADY HEARD for this field in an earlier try (incomplete): ${heardDigits(values, current)}` : ''}${fieldOptions(current, values, 'en').length ? `\nAllowed values: ${fieldOptions(current, values, 'en').map((o) => o.value).join(' / ')}` : ''}`
     : 'CURRENT QUESTION: none — all questions are answered, the person is reviewing.'
   return `FORM: ${template.title.en}
 REPLY LANGUAGE: ${langName(lang)}
@@ -207,6 +223,14 @@ export async function formTurn(env: Env, req: FormTurnRequest): Promise<TurnResu
     return { ...again, model: 'rules' }
   }
 
+  // "Did you mean …?" waiting for yes/no, or a missing piece that fits the digits we already heard:
+  // the rule engine handles these exactly, no AI needed.
+  if (current && (req.values[`_pending_${current.id}`] || repairCandidates(current, req.message, req.values).length === 1)) {
+    const turn = current && req.values[`_pending_${current.id}`]
+      ? resolvePending({ template, lang, values: req.values, field: current, message: req.message, emotion: lexicon, engine: 'rules' })
+      : failedAnswerTurn({ template, lang, values: req.values, field: current, message: req.message, emotion: lexicon, engine: 'rules' })
+    if (turn) return { ...turn, model: 'rules' }
+  }
   if (!needsModel(current, req.message, req.values, lexicon)) return ruleTurn()
 
   let model: ModelTurn
@@ -214,7 +238,7 @@ export async function formTurn(env: Env, req: FormTurnRequest): Promise<TurnResu
   try {
     const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(template, lang) }]
     for (const item of history.slice(-8)) {
-      messages.push({ role: item.role === 'assistant' ? 'assistant' : 'user', content: item.text.slice(0, 600) })
+      messages.push({ role: item.role === 'assistant' ? 'assistant' : 'user', content: redact(item.text.slice(0, 600)) })
     }
     messages.push({
       role: 'user',
@@ -312,8 +336,12 @@ export async function formTurn(env: Env, req: FormTurnRequest): Promise<TurnResu
       if (currentError) issues.push(issueFor(current, currentError.type, lang, vars))
     }
     if (currentError) {
-      values = bumpTries(values, current)
       const lead = intent === 'unclear' && !reply ? say('didNotCatch', lang) : reply
+      if (!updates.length) {
+        // shared failure path: shows the digits heard, rebuilds partly heard numbers, counts retries
+        return finishTurn(failedAnswerTurn({ template, lang, values, field: current, message: req.message, emotion, engine: 'ai', seed: history.length, lead, notes }))
+      }
+      values = bumpTries(values, current)
       return finishTurn(compose({ ...base, values, intent: 'invalid', lead, acks, updates, notes, issues, error: currentError }))
     }
   }

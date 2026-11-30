@@ -141,7 +141,15 @@ export function renderFormPages(input: PdfInput): HTMLCanvasElement[] {
     const c = page.ctx
     // choices are printed with the wording of the official form (e.g. "Enrolment", "Verified")
     const raw = values[field.id] ?? ''
-    const shown = !raw ? '' : ['choice', 'multi', 'yesno', 'consent'].includes(field.kind) ? raw : displayValue(field, raw, 'en')
+    let shown = !raw ? '' : ['choice', 'multi', 'yesno', 'consent'].includes(field.kind) ? raw : displayValue(field, raw, 'en')
+    if (shown && field.splitName) {
+      // Form 93 wants separate First / Middle / Last name boxes
+      const parts = shown.split(/\s+/)
+      const first = parts[0] ?? ''
+      const last = parts.length > 1 ? parts[parts.length - 1] : ''
+      const middle = parts.slice(1, -1).join(' ')
+      shown = `First: ${first}\nMiddle: ${middle || '—'}\nLast: ${last || '—'}`
+    }
     font(c, 28, 600)
     const valueLines = wrap(c, shown || '—', valueWidth - 24)
     font(c, 20, 600)
@@ -267,9 +275,22 @@ function blobToBase64(blob: Blob): Promise<string> {
   })
 }
 
+export const APP_TOO_OLD = 'APP_TOO_OLD'
+
 /** Saves the PDF: a normal download in the browser, Documents folder + share sheet on Android. */
 export async function savePdf(blob: Blob, fileName: string): Promise<void> {
   if (Capacitor.isNativePlatform()) {
+    if (!Capacitor.isPluginAvailable('Filesystem')) {
+      // An older installed app (built before PDF saving existed). Try the phone's share sheet,
+      // otherwise tell the person to update the app.
+      const file = new File([blob], fileName, { type: 'application/pdf' })
+      const nav = navigator as Navigator & { canShare?: (data: { files: File[] }) => boolean }
+      if (nav.canShare?.({ files: [file] })) {
+        await nav.share({ files: [file], title: fileName })
+        return
+      }
+      throw new Error(APP_TOO_OLD)
+    }
     const [{ Filesystem, Directory }, { Share }] = await Promise.all([import('@capacitor/filesystem'), import('@capacitor/share')])
     const data = await blobToBase64(blob)
     // Keep a copy in Documents when the OS allows it, and always offer the share sheet so the

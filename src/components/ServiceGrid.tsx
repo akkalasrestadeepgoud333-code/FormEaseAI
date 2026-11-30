@@ -1,4 +1,4 @@
-import { Building2, Car, CreditCard, Fingerprint, GraduationCap, Landmark, Plane, type LucideIcon } from 'lucide-react'
+import { Building2, Car, CreditCard, FileText, Fingerprint, GraduationCap, Home, IndianRupee, Landmark, Plane, ScrollText, Users, type LucideIcon } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useLanguage } from '../lib/languageContext'
 import { pick, toLang } from '../../shared/forms/i18n'
@@ -12,6 +12,10 @@ const ICONS: Record<string, { icon: LucideIcon; tint: string }> = {
   scholarship: { icon: GraduationCap, tint: 'bg-violet-100 text-violet-700' },
   'bank-account': { icon: Landmark, tint: 'bg-amber-100 text-amber-700' },
   'gst-registration': { icon: Building2, tint: 'bg-rose-100 text-rose-700' },
+  'income-certificate': { icon: IndianRupee, tint: 'bg-lime-100 text-lime-700' },
+  'caste-certificate': { icon: Users, tint: 'bg-cyan-100 text-cyan-700' },
+  'residence-certificate': { icon: Home, tint: 'bg-teal-100 text-teal-700' },
+  'death-certificate': { icon: ScrollText, tint: 'bg-stone-200 text-stone-700' },
 }
 
 export function ServiceGrid() {
@@ -20,7 +24,7 @@ export function ServiceGrid() {
   return (
     <ul className="grid gap-3 sm:grid-cols-2">
       {TEMPLATES.map((template) => {
-        const meta = ICONS[template.key] ?? { icon: Building2, tint: 'bg-slate-100 text-slate-700' }
+        const meta = ICONS[template.key] ?? { icon: FileText, tint: 'bg-slate-100 text-slate-700' }
         const Icon = meta.icon
         return (
           <li key={template.key}>

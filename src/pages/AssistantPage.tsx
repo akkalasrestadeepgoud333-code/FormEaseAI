@@ -18,6 +18,14 @@ import { useAgent } from '../lib/agentContext'
 import { assistantUiCopy } from '../lib/assistant'
 import { analyzeForm, savePendingForm } from '../lib/forms'
 import { useLanguage } from '../lib/languageContext'
+import { findTemplate, mentionedForm } from '../../shared/forms/templates'
+import { pick, toLang } from '../../shared/forms/i18n'
+
+const fillWithMe: Record<string, string> = {
+  English: 'Fill the {form} with me',
+  Telugu: '{form} నాతో కలిసి నింపండి',
+  Hindi: '{form} मेरे साथ भरें',
+}
 import { getSpeechVolume, setSpeechVolume, transcribeAudioFile } from '../lib/speech'
 
 export function AssistantPage() {
@@ -164,19 +172,7 @@ export function AssistantPage() {
                 ) : (
                   <div lang={message.language} className="w-full rounded-2xl rounded-bl-sm border border-line bg-surface p-5 text-[15px] leading-7 [overflow-wrap:anywhere]">
                     <div className="flex items-center justify-between gap-3">
-                      <span
-                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                          ['ollama+rag', 'workers-ai', 'free-llm', 'current-time', 'deterministic-fallback', 'safe-local-fallback', 'general-knowledge', 'live-web'].includes(message.reply?.engine ?? '')
-                            ? 'bg-brand-soft text-brand'
-                            : 'bg-amber-50 text-warning'
-                        }`}
-                      >
-                        <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                        {['ollama+rag', 'workers-ai', 'free-llm', 'current-time', 'deterministic-fallback', 'safe-local-fallback', 'general-knowledge', 'live-web'].includes(message.reply?.engine ?? '') ? ui.official : ui.localAnswer}
-                        {message.reply?.sourceCount ? ` · ${message.reply.sourceCount}` : ''}
-                        {message.reply?.language ? ` · ${message.reply.language}` : ''}
-                        {message.reply?.model ? ` · ${message.reply.model}` : ''}
-                      </span>
+                      <span />
                       <button
                         type="button"
                         onClick={() =>
@@ -221,7 +217,24 @@ export function AssistantPage() {
                             </div>
                           ))}
                         </div>
-                        <p className="mt-4 rounded-lg bg-canvas p-3 text-sm leading-6 text-muted">{message.reply.note}</p>
+                        {message.reply.note?.trim() && <p className="mt-4 rounded-lg bg-canvas p-3 text-sm leading-6 text-muted">{message.reply.note}</p>}
+                        {(() => {
+                          // The person talked about a form: offer to fill it together, one question at a time.
+                          const index = messages.findIndex((item) => item.id === message.id)
+                          const asked = [...messages.slice(0, index)].reverse().find((item) => item.role === 'user')
+                          const key = asked ? mentionedForm(asked.text) : null
+                          const template = key ? findTemplate(key) : null
+                          if (!template) return null
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/fill/${key}`)}
+                              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-5 py-3 text-base font-semibold text-white hover:bg-brand/90 sm:w-auto"
+                            >
+                              {fillWithMe[language].replace('{form}', pick(template.title, toLang(language)))}
+                            </button>
+                          )
+                        })()}
                         {message.reply?.refusal_receipt && (
                           <p className="mt-3 flex gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-warning">
                             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /> {message.reply.refusal_receipt}

@@ -2,7 +2,7 @@ import type { Env, UserRecord } from './types'
 import { fail, handleErrors, json, readJson, sessionCookie } from './http'
 import { createSession, currentUser, guestUser, hashPassword, publicUser, sessionHeader, verifyPassword } from './auth'
 import { chat, chatJsonMessages, providerStatus, transcribeAudio, type ChatMessage } from './ai'
-import { detectFormRequest } from './templates'
+import { detectFormRequest, normalizeFormNames } from './templates'
 import { listRecords } from './db'
 import { base64ToBytes, normalizeLanguage } from './util'
 import { handleFormsApi } from './forms'
@@ -462,7 +462,7 @@ function tokens(value: string): string[] {
 }
 
 function inferApplication(message: string): string | undefined {
-  const value = message.toLowerCase()
+  const value = normalizeFormNames(message)
   if (/aadhaar|uidai|ఆధార|आधार/.test(value)) return 'aadhaar-card'
   if (/passport|పాస్\u200cపోర్ట్|పాస్పోర్ట్|पासपोर्ट/.test(value)) return 'passport'
   if (/learner|driving|licen[cs]e|sarathi|rto|లర్నర్|డ్రైవింగ్|ड्राइविंग/.test(value)) return 'learning-driving-licence'
@@ -546,7 +546,7 @@ function shortSocialReply(message: string, language: Language): AssistantReply |
   const value = message.toLowerCase().trim()
   const greeting = /^(hi|hey|hello|what'?s up|whats up|sup|how'?s it going|good morning|good afternoon|good evening|నమస్తే|నమస్కారం|హలో|नमस्ते|नमस्कार)[.!?\s]*$/.test(value)
   const capability = /do you know english|can you speak english|do you understand english|which languages|what languages|ఇంగ్లీష్ తెలుసా|ఏ భాషలు|अंग्रेज़ी जानते|कौन सी भाषाएं|कौन सी भाषाएँ/.test(value)
-  const identity = /who are you|what are you|మీరు ఎవరు|మీరు ఏమిటి|आप कौन हैं|आप क्या हैं/.test(value)
+  const identity = /who are you|what are you|what'?s your name|what is your name|whats ur name|your name\??$|tell me your name|introduce yourself|who (made|created|built|developed) you|are you (a |an )?(bot|robot|human|ai|machine|real person)|what can you do|how can you help|what do you do|మీరు ఎవరు|మీరు ఏమిటి|మీ పేరు|నీ పేరు|నువ్వు ఎవరు|మిమ్మల్ని ఎవరు|మీరు ఏమి చేయగలరు|ఏం చేయగలవు|आप कौन हैं|आप क्या हैं|आपका नाम|तुम्हारा नाम|तेरा नाम|तुम कौन|आपको किसने|आप क्या कर सकते|तुम क्या कर सकते/.test(value)
   const thanks = /^(thanks|thank you|ధన్యవాదాలు|థ్యాంక్స్|धन्यवाद)[.!?\s]*$/.test(value)
   const howAreYou = /how are you|ఎలా ఉన్నారు|आप कैसे हैं/.test(value)
   const correction = /why (are|do|dont|don't) you always|always talking|stop talking about|just answer|answer (me|my question)|answer simply|simple answer|too much information|unnecessary information|why the hell|not answering|don't talk about|ఎప్పుడూ చెబుతున్నారు|అనవసరమైన సమాచారం|సమాధానం చెప్పు|సింపుల్ గా|हमेशा बोल|हमेशा बता|जवाब दो|सीधा उत्तर|बहुत जानकारी|गैरजरूरी जानकारी/.test(value)
@@ -574,10 +574,10 @@ function shortSocialReply(message: string, language: Language): AssistantReply |
             : 'Yes, I can help in English, Telugu and Hindi.'
         : identity
           ? language === 'Telugu'
-            ? 'నేను FormEase AI, ఫారమ్ దరఖాస్తుల్లో మీకు సహాయం చేసే సహాయకుడిని.'
+            ? 'నా పేరు FormEase సహాయక్. ఆధార్, పాన్, పాస్‌పోర్ట్ వంటి ఫారమ్‌లను మీతో కలిసి, తెలుగు, హిందీ లేదా ఇంగ్లీష్‌లో, మాటతో నింపడానికి సహాయం చేస్తాను. ఏ ఫారమ్ కావాలో చెప్పండి.'
             : language === 'Hindi'
-              ? 'मैं FormEase AI हूँ, फ़ॉर्म आवेदनों में मदद करने वाला सहायक.'
-              : 'I am FormEase AI, a guide for application forms.'
+              ? 'मेरा नाम FormEase सहायक है। मैं आधार, पैन, पासपोर्ट जैसे फ़ॉर्म आपके साथ हिंदी, तेलुगु या अंग्रेज़ी में बोलकर भरने में मदद करता हूँ। बताइए कौन सा फ़ॉर्म भरना है।'
+              : 'I am FormEase Sahayak, your form-filling assistant. I help you fill forms like Aadhaar, PAN and passport by voice, in English, Telugu or Hindi. Just tell me which form you need.'
           : language === 'Telugu'
             ? 'ఖచ్చితంగా, ఇంకేం కావాలి?'
             : language === 'Hindi'
@@ -640,9 +640,14 @@ function isPriceQuestion(message: string): boolean {
   return /\b(price|prices|cost|how much|rate|cheap|expensive)\b|ధర|రేటు|ఖర్చు|कीमत|कितनी|कितना|कितने|शुल्क/i.test(message)
 }
 
+// Questions addressed to the assistant ("what's your name?", "can you help me?") or about the
+// user are conversation, not encyclopedia lookups: searching the web for them gives nonsense.
+const CONVERSATIONAL = /\b(you|your|yours|yourself|u|ur|me|my|mine|i|i'm|im)\b|మీరు|మీ\s|నీ\s|నువ్వు|నా\s|నాకు|నేను|आप|तुम|तेरा|मेरा|मेरी|मुझे|मैं/i
+
 function shouldUseLiveWeb(message: string): boolean {
   const value = message.toLowerCase().trim()
   if (PERSONAL_QUESTION.test(value)) return false
+  if (CONVERSATIONAL.test(value)) return false
   if (EMAIL_RE.test(value) || PHONE_RE.test(value)) return false
   if (/^(hi|hey|hello|thanks|thank you|ok|okay)[.!?\s]*$/i.test(value)) return false
   return value.length >= 3
@@ -1120,6 +1125,7 @@ async function generalKnowledgeReply(message: string, language: Language): Promi
       if (!response.ok) continue
       const data = await response.json() as { query?: { pages?: Record<string, WikiPage> } }
       const candidate = Object.values(data.query?.pages ?? {})[0]
+      if (/may refer to|से तात्पर्य हो सकता है|बहुविकल्पी/i.test(text(candidate?.extract))) continue
       if (text(candidate?.extract)) {
         page = candidate
         break
@@ -1344,7 +1350,7 @@ async function writeCachedText(env: Env, key: string, payload: string, ttlMs: nu
 }
 
 async function freeLlmReply(question: string, language: Language, sources: AssistantSource[], env: Env): Promise<AssistantReply | null> {
-  if (!shouldUseLiveWeb(question)) return null
+  if (question.trim().length < 2) return null
   const say = (english: string, telugu: string, hindi: string) =>
     language === 'Telugu' ? telugu : language === 'Hindi' ? hindi : english
   const feeling = detectEmotion(question, [])

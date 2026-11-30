@@ -90,7 +90,7 @@ export const assistantUiCopy: Record<Language, {
     formScanned: 'Form read locally. Open the form workspace to review the fields.',
     scanFailed: 'The form photo could not be read. Try a clearer image or choose the form type in the form workspace.',
     speak: 'Speak',
-    sourceSidebar: 'Source-truth sidebar',
+    sourceSidebar: 'Official sources',
     lastChecked: 'Last checked',
   },
   Telugu: {

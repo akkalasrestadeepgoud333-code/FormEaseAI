@@ -25,12 +25,14 @@ const DEFAULT_WORKERS_MODELS = [
 ]
 
 const cooldownUntil = new Map<string, number>()
+const lastError = new Map<string, string>()
 
 function coolingDown(name: string): boolean {
   return (cooldownUntil.get(name) ?? 0) > Date.now()
 }
 
 function coolDown(name: string, detail: string) {
+  lastError.set(name, detail.replace(/Bearer\s+\S+/gi, 'Bearer ***').slice(0, 160))
   const quota = /quota|free allocation|rate.?limit|429|4006|exceeded|daily|neurons/i.test(detail)
   // quota: wait 30 min; model missing / bad request: 6 h; other transient errors: 1 min
   const missing = /not found|no such model|unknown model|5007|invalid model|does not exist/i.test(detail)
@@ -39,16 +41,30 @@ function coolDown(name: string, detail: string) {
 
 export function providerStatus(env: Env): Array<{ name: string; available: boolean }> {
   const names = [
-    ...(env.GEMINI_API_KEY ? [`gemini:${env.GEMINI_MODEL || 'gemini-flash-latest'}`] : []),
+    ...(env.GEMINI_API_KEY ? geminiModels(env).map((m) => `gemini:${m}`) : []),
     ...(env.GROQ_API_KEY ? [`groq:${env.GROQ_MODEL || 'llama-3.3-70b-versatile'}`] : []),
     ...workersModels(env),
   ]
-  return names.map((name) => ({ name, available: !coolingDown(name) }))
+  return names.map((name) => ({ name, available: !coolingDown(name), ...(lastError.has(name) ? { last_error: lastError.get(name) } : {}) }))
+}
+
+function geminiModels(env: Env): string[] {
+  const list = [env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-flash-lite-latest'].filter((m): m is string => Boolean(m))
+  return [...new Set(list)]
 }
 
 function workersModels(env: Env): string[] {
   const configured = (env.AI_MODELS ?? '').split(',').map((m) => m.trim()).filter(Boolean)
   return configured.length ? configured : DEFAULT_WORKERS_MODELS
+}
+
+/**
+ * Calls Workers AI. It must be called as a method (env.AI.run(...)): copying `run` into a variable
+ * loses `this` and every call crashes with "Cannot set properties of undefined (setting '#options')".
+ */
+function runAi(env: Env, model: string, input: Record<string, unknown>): Promise<unknown> {
+  const ai = env.AI as unknown as { run: (model: string, input: Record<string, unknown>) => Promise<unknown> }
+  return ai.run(model, input)
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -119,11 +135,13 @@ export async function chat(env: Env, messages: ChatMessage[], options: ChatOptio
   const errors: string[] = []
   const attempts: Array<{ name: string; run: () => Promise<string> }> = []
   if (env.GEMINI_API_KEY) {
-    const model = env.GEMINI_MODEL || 'gemini-flash-latest'
-    attempts.push({
-      name: `gemini:${model}`,
-      run: () => openAiCompatible('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', env.GEMINI_API_KEY!, model, messages, options),
-    })
+    // Free-tier Flash models; if Google renames one, the next is tried automatically.
+    for (const model of geminiModels(env)) {
+      attempts.push({
+        name: `gemini:${model}`,
+        run: () => openAiCompatible('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', env.GEMINI_API_KEY!, model, messages, options),
+      })
+    }
   }
   if (env.GROQ_API_KEY) {
     const model = env.GROQ_MODEL || 'llama-3.3-70b-versatile'
@@ -136,9 +154,8 @@ export async function chat(env: Env, messages: ChatMessage[], options: ChatOptio
     attempts.push({
       name: model,
       run: async () => {
-        const run = env.AI.run as (model: string, input: Record<string, unknown>) => Promise<unknown>
         const result = await withTimeout(
-          run(model, { messages, max_tokens: options.maxTokens ?? 600, temperature: options.temperature ?? 0.3 }),
+          runAi(env, model, { messages, max_tokens: options.maxTokens ?? 600, temperature: options.temperature ?? 0.3 }),
           options.timeoutMs ?? 15000,
           model,
         )
@@ -153,6 +170,7 @@ export async function chat(env: Env, messages: ChatMessage[], options: ChatOptio
       const text = stripThinking(await attempt.run())
       if (!text) throw new Error('empty response')
       if (options.json) extractJson(text) // throws if not JSON, so we try the next model
+      lastError.delete(attempt.name)
       return { text, model: attempt.name.replace(/^@cf\/[^/]+\//, '') }
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
@@ -200,8 +218,7 @@ export async function transcribeAudio(env: Env, audio: Uint8Array, language: str
     initial_prompt: prompts[code] ?? prompts.en,
   }
   if (code === 'en' || code === 'hi' || code === 'te') input.language = code
-  const run = env.AI.run as (model: string, input: Record<string, unknown>) => Promise<unknown>
-  const result = await run('@cf/openai/whisper-large-v3-turbo', input)
+  const result = await runAi(env, '@cf/openai/whisper-large-v3-turbo', input)
   const value = asRecord(result)
   if (typeof value?.text === 'string') return value.text
   const info = asRecord(value?.transcription_info)

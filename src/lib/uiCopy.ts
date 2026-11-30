@@ -59,6 +59,7 @@ export type UiCopy = {
     restart: string
     restartConfirm: string
     sectionDone: string
+    appTooOld: string
   }
 }
 
@@ -119,6 +120,7 @@ export const uiCopy: Record<Language, UiCopy> = {
       restart: 'Start again',
       restartConfirm: 'Clear all answers for this form?',
       sectionDone: 'done',
+      appTooOld: 'This installed app is an older version that cannot save PDFs. Please install the latest app, or open this website in Chrome and download from there.',
     },
   },
   Telugu: {
@@ -177,6 +179,7 @@ export const uiCopy: Record<Language, UiCopy> = {
       restart: 'మళ్ళీ మొదలుపెట్టు',
       restartConfirm: 'ఈ ఫారమ్ సమాధానాలన్నీ తొలగించాలా?',
       sectionDone: 'పూర్తి',
+      appTooOld: 'ఫోన్‌లో ఉన్న యాప్ పాత వెర్షన్, ఇది PDF సేవ్ చేయలేదు. కొత్త యాప్ ఇన్‌స్టాల్ చేయండి, లేదా ఈ వెబ్‌సైట్‌ను Chromeలో తెరిచి అక్కడ డౌన్‌లోడ్ చేయండి.',
     },
   },
   Hindi: {
@@ -235,10 +238,73 @@ export const uiCopy: Record<Language, UiCopy> = {
       restart: 'फिर से शुरू करें',
       restartConfirm: 'इस फ़ॉर्म के सारे जवाब मिटा दें?',
       sectionDone: 'पूरा',
+      appTooOld: 'फ़ोन में लगा ऐप पुराना संस्करण है, जो PDF सेव नहीं कर सकता। कृपया नया ऐप इंस्टॉल करें, या यह वेबसाइट Chrome में खोलकर वहाँ से डाउनलोड करें।',
     },
   },
 }
 
 export function fillCopy(text: string, vars: Record<string, string | number>): string {
   return text.replace(/\{(\w+)\}/g, (_m, key: string) => String(vars[key] ?? ''))
+}
+
+const VOICE_ERROR_TEXT: Record<string, Record<Language, string>> = {
+  VOICE_QUOTA: {
+    English: "Today's free voice limit on our server is used up (it resets at 5:30 AM). Voice still works in Google Chrome or Microsoft Edge — or type your answer below.",
+    Telugu: 'మా సర్వర్‌లో ఈరోజు ఉచిత వాయిస్ పరిమితి అయిపోయింది (ఉదయం 5:30కి మళ్ళీ వస్తుంది). Google Chrome లేదా Microsoft Edgeలో వాయిస్ పనిచేస్తుంది — లేదా కింద టైప్ చేయండి.',
+    Hindi: 'हमारे सर्वर की आज की मुफ़्त आवाज़ सीमा ख़त्म हो गई है (सुबह 5:30 बजे फिर मिलेगी)। Google Chrome या Microsoft Edge में आवाज़ काम करती है — या नीचे टाइप करें।',
+  },
+  VOICE_BROWSER: {
+    English: 'This browser cannot do free voice typing. Please open FormEase in Google Chrome or Microsoft Edge — or type your answer below.',
+    Telugu: 'ఈ బ్రౌజర్‌లో ఉచిత వాయిస్ టైపింగ్ పనిచేయదు. FormEaseను Google Chrome లేదా Microsoft Edgeలో తెరవండి — లేదా కింద టైప్ చేయండి.',
+    Hindi: 'इस ब्राउज़र में मुफ़्त आवाज़ टाइपिंग नहीं चलती। FormEase को Google Chrome या Microsoft Edge में खोलें — या नीचे टाइप करें।',
+  },
+  VOICE_SILENT: {
+    English: "Your microphone is not sending any sound — the green bar did not move. Check the mic is not muted, and choose the right microphone in Windows: Settings → System → Sound → Input. You can also type below.",
+    Telugu: 'మీ మైక్రోఫోన్ నుండి శబ్దం రావడం లేదు — ఆకుపచ్చ బార్ కదలలేదు. మైక్ మ్యూట్‌లో లేదని చూడండి, Windows Settings → System → Sound → Input లో సరైన మైక్రోఫోన్ ఎంచుకోండి. కింద టైప్ కూడా చేయవచ్చు.',
+    Hindi: 'आपके माइक्रोफ़ोन से कोई आवाज़ नहीं आ रही — हरी पट्टी नहीं हिली। देखें कि माइक म्यूट न हो, और Windows Settings → System → Sound → Input में सही माइक्रोफ़ोन चुनें। नीचे टाइप भी कर सकते हैं।',
+  },
+  VOICE_CHROME: {
+    English: "I heard your voice but couldn't make out the words, and today's free backup voice limit is used up. Please try once more, slowly — or open FormEase in Google Chrome, or type below.",
+    Telugu: 'మీ గొంతు వినిపించింది కానీ మాటలు అర్థం కాలేదు, ఈరోజు ఉచిత బ్యాకప్ వాయిస్ పరిమితి అయిపోయింది. మళ్లీ నెమ్మదిగా చెప్పండి — లేదా Google Chromeలో తెరవండి, లేదా కింద టైప్ చేయండి.',
+    Hindi: 'आपकी आवाज़ सुनाई दी पर शब्द समझ नहीं आए, और आज की मुफ़्त बैकअप आवाज़ सीमा खत्म हो गई है। एक बार फिर धीरे बोलिए — या Google Chrome में खोलें, या नीचे टाइप करें।',
+  },
+  VOICE_MODEL: {
+    English: 'Getting voice ready on this device (only the first time)… {p}%',
+    Telugu: 'ఈ పరికరంలో వాయిస్ సిద్ధం చేస్తున్నాను (మొదటిసారి మాత్రమే)… {p}%',
+    Hindi: 'इस डिवाइस पर आवाज़ तैयार कर रहा हूँ (सिर्फ़ पहली बार)… {p}%',
+  },
+  VOICE_WORKING: {
+    English: 'Understanding your voice…',
+    Telugu: 'మీ మాటలు అర్థం చేసుకుంటున్నాను…',
+    Hindi: 'आपकी आवाज़ समझ रहा हूँ…',
+  },
+  VOICE_NOTHING: {
+    English: "I didn't catch that. Tap the mic and speak, or type your answer below.",
+    Telugu: 'నాకు వినిపించలేదు. మైక్ నొక్కి మాట్లాడండి, లేదా కింద టైప్ చేయండి.',
+    Hindi: 'मुझे सुनाई नहीं दिया। माइक दबाकर बोलिए, या नीचे टाइप करें।',
+  },
+
+  VOICE_MIC: {
+    English: 'The microphone is blocked. Click the lock icon next to the web address, allow Microphone, then reload the page.',
+    Telugu: 'మైక్రోఫోన్ బ్లాక్ అయింది. వెబ్ చిరునామా పక్కన ఉన్న తాళం గుర్తు నొక్కి, మైక్రోఫోన్‌ను అనుమతించి, పేజీ రీలోడ్ చేయండి.',
+    Hindi: 'माइक्रोफ़ोन ब्लॉक है। वेब पते के पास ताले के निशान पर क्लिक करें, माइक्रोफ़ोन की अनुमति दें, फिर पेज रीलोड करें।',
+  },
+}
+
+/** Turns a voice error (code or text) into a clear sentence in the person's language. */
+/** Progress text while the on-device voice model downloads. */
+export function voiceModelText(percent: number, language: Language): string {
+  return VOICE_ERROR_TEXT.VOICE_MODEL[language].replace('{p}', String(percent))
+}
+
+/** Message for a listening turn that ended without words. */
+export function nothingHeardText(reason: 'silent' | 'unclear' | 'quota', language: Language): string {
+  const code = reason === 'silent' ? 'VOICE_SILENT' : reason === 'quota' ? 'VOICE_CHROME' : 'VOICE_NOTHING'
+  return VOICE_ERROR_TEXT[code][language]
+}
+
+export function voiceErrorText(message: string, language: Language): string {
+  for (const [code, text] of Object.entries(VOICE_ERROR_TEXT)) if (message.includes(code)) return text[language]
+  if (/microphone|permission|not-allowed/i.test(message)) return VOICE_ERROR_TEXT.VOICE_MIC[language]
+  return message
 }

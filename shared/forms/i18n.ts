@@ -48,6 +48,9 @@ export const PHRASES = {
   ),
   example: L('For example: {example}.', 'ఉదాహరణకు: {example}.', 'उदाहरण: {example}।'),
   backTo: L("Sure, let's change {label}.", 'సరే, {label} మార్చుదాం.', 'ठीक है, {label} बदलते हैं।'),
+  backToValue: L("Sure, let's change {label}. Right now it is {value}.", 'సరే, {label} మార్చుదాం. ఇప్పుడు ఇది {value}.', 'ठीक है, {label} बदलते हैं। अभी यह {value} है।'),
+  backToFirst: L("Okay, let's go back to the first question.", 'సరే, మొదటి ప్రశ్నకు వెళ్దాం.', 'ठीक है, पहले सवाल पर चलते हैं।'),
+  whichToChange: L('Which detail do you want to change? Say its name, for example "mobile number".', 'ఏ వివరం మార్చాలి? దాని పేరు చెప్పండి, ఉదా: "మొబైల్ నంబర్".', 'कौन सी जानकारी बदलनी है? उसका नाम बोलिए, जैसे "मोबाइल नंबर"।'),
   nothingToGoBack: L('This is the first question.', 'ఇది మొదటి ప్రశ్న.', 'यह पहला सवाल है।'),
   start: L(
     "Let's fill your {form} form together. I will ask one question at a time. You can speak or type. Say \"why\" to know why I ask, \"skip\" for optional questions, and \"go back\" to fix an answer.",
@@ -74,6 +77,16 @@ export const PHRASES = {
     'మాట్లాడటం కష్టంగా ఉంటే, టైప్ చేయవచ్చు లేదా ఒక ఎంపికను నొక్కవచ్చు.',
     'बोलना मुश्किल हो तो आप जवाब टाइप कर सकते हैं या कोई विकल्प दबा सकते हैं।',
   ),
+  didYouMean: L(
+    'Putting it together with what you said before: {value}. Is that right? Say yes or no.',
+    'మీరు ముందు చెప్పినదానితో కలిపితే: {value}. ఇది సరైనదేనా? అవును లేదా కాదు అనండి.',
+    'आपने पहले जो बताया उसके साथ जोड़कर: {value}। क्या यह सही है? हाँ या नहीं कहिए।',
+  ),
+  sayFullNumber: L(
+    'Please say the full number once more, slowly in small groups — like 630 322 2296 — or type it in the box.',
+    'దయచేసి పూర్తి నంబర్ మళ్ళీ ఒకసారి, చిన్న గుంపులుగా నెమ్మదిగా చెప్పండి — ఉదా. 630 322 2296 — లేదా బాక్స్‌లో టైప్ చేయండి.',
+    'कृपया पूरा नंबर एक बार फिर, छोटे-छोटे हिस्सों में धीरे बोलिए — जैसे 630 322 2296 — या बॉक्स में टाइप कीजिए।',
+  ),
   pinFound: L(
     'PIN {pin} is in {district} district, {state}.',
     'పిన్ {pin} — {district} జిల్లా, {state}.',
@@ -93,6 +106,11 @@ export function say(key: PhraseKey, lang: Lang, vars: Record<string, string | nu
 export const ERRORS: Record<string, Localized> = {
   empty: L("I didn't get an answer.", 'నాకు సమాధానం రాలేదు.', 'मुझे जवाब नहीं मिला।'),
   name_digits: L('A name should not have numbers.', 'పేరులో అంకెలు ఉండకూడదు.', 'नाम में अंक नहीं होने चाहिए।'),
+  name_long: L(
+    'That sounds like a sentence. Please say only the name, like RAVI KUMAR.',
+    'అది వాక్యంలా ఉంది. దయచేసి పేరు మాత్రమే చెప్పండి, ఉదా. RAVI KUMAR.',
+    'यह वाक्य जैसा लग रहा है। कृपया सिर्फ़ नाम बताइए, जैसे RAVI KUMAR।',
+  ),
   name_short: L('That name looks too short.', 'ఆ పేరు చాలా చిన్నగా ఉంది.', 'यह नाम बहुत छोटा लग रहा है।'),
   date_invalid: L(
     'I could not understand the date. Please say day, month and year, like 15 August 1995.',
@@ -107,9 +125,9 @@ export const ERRORS: Record<string, Localized> = {
     'मुझे कोई अंक सुनाई नहीं दिए। कृपया एक-एक अंक बोलिए।',
   ),
   mobile_length: L(
-    'A mobile number has 10 digits. I heard {count}.',
-    'మొబైల్ నంబర్‌లో 10 అంకెలు ఉంటాయి. నాకు {count} వినిపించాయి.',
-    'मोबाइल नंबर में 10 अंक होते हैं। मुझे {count} सुनाई दिए।',
+    'A mobile number has 10 digits, but I heard only {count}: {heard}.',
+    'మొబైల్ నంబర్‌లో 10 అంకెలు ఉంటాయి, కానీ నాకు {count} మాత్రమే వినిపించాయి: {heard}.',
+    'मोबाइल नंबर में 10 अंक होते हैं, पर मुझे सिर्फ़ {count} सुनाई दिए: {heard}।',
   ),
   mobile_start: L(
     'Indian mobile numbers start with 6, 7, 8 or 9.',
@@ -127,9 +145,9 @@ export const ERRORS: Record<string, Localized> = {
     'पिन कोड में 6 अंक होते हैं और यह 0 से शुरू नहीं होता।',
   ),
   aadhaar_length: L(
-    'An Aadhaar number has 12 digits. I heard {count}.',
-    'ఆధార్ నంబర్‌లో 12 అంకెలు ఉంటాయి. నాకు {count} వినిపించాయి.',
-    'आधार नंबर में 12 अंक होते हैं। मुझे {count} सुनाई दिए।',
+    'An Aadhaar number has 12 digits, but I heard {count}: {heard}.',
+    'ఆధార్ నంబర్‌లో 12 అంకెలు ఉంటాయి, కానీ నాకు {count} వినిపించాయి: {heard}.',
+    'आधार नंबर में 12 अंक होते हैं, पर मुझे {count} सुनाई दिए: {heard}।',
   ),
   aadhaar_checksum: L(
     'That Aadhaar number does not pass the check. One digit may be wrong — please read it again slowly.',

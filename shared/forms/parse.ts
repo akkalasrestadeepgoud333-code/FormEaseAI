@@ -3,6 +3,7 @@
 
 import type { FieldOption, FormField, Lang, ParseResult } from './types'
 import { pick } from './i18n'
+import { correctPlaces, placeMode } from './places'
 
 // ---------------------------------------------------------------------------
 // Text helpers
@@ -66,6 +67,14 @@ const DIGIT_WORDS: Record<string, string> = {
   aru: '6', edu: '7', enimidi: '8', tommidi: '9',
 }
 
+const AMBIGUOUS_DIGIT_WORDS = new Set(['o', 'oh', 'do', 'ek', 'char', 'chaar', 'teen', 'saat', 'nau', 'aath', 'panch', 'paanch', 'edu', 'aru', 'aaru', 'aidu', 'okati', 'rendu', 'nil'])
+
+function isNumberToken(token: string | undefined): boolean {
+  if (!token) return false
+  const t = token.replace(/[.!?;:()]/g, '')
+  return /\d/.test(t) || DIGIT_WORDS[t] !== undefined || REPEAT_WORDS[t] !== undefined || TEEN_WORDS[t] !== undefined || TENS_WORDS[t] !== undefined
+}
+
 const TEEN_WORDS: Record<string, number> = {
   ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16,
   seventeen: 17, eighteen: 18, nineteen: 19,
@@ -108,8 +117,9 @@ export function digitsFrom(value: string): string {
       continue
     }
     if (DIGIT_WORDS[token] !== undefined) {
-      // "o" / "oh" only count as zero next to other number words
-      if ((token === 'o' || token === 'oh') && !out && !tokens[i + 1]) continue
+      // Romanised Hindi/Telugu digits ("do", "ek", "char"…) and "o"/"oh" are also everyday words
+      // ("why do you need…"), so they only count when a neighbouring word is a number too.
+      if (AMBIGUOUS_DIGIT_WORDS.has(token) && !isNumberToken(tokens[i - 1]) && !isNumberToken(tokens[i + 1])) continue
       out += DIGIT_WORDS[token].repeat(repeat)
       repeat = 1
       continue
@@ -405,9 +415,12 @@ export function parseName(raw: string): ParseResult {
   for (const re of NAME_PREFIXES) value = value.replace(re, '')
   for (const re of NAME_SUFFIXES) value = value.replace(re, '')
   for (let i = 0; i < 3; i += 1) value = value.replace(TITLES, '')
+  // "Ravi Kumar and I was born in 1990" -> keep only the name part
+  value = value.split(/\s*(?:,|;|\.\s|\band\b|\bi was\b|\bi am\b|\bborn\b|\bmy\b|\bfrom\b|\bage\b|\baged\b|\bphone\b|\bmobile\b|\bలో\b|\bమరియు\b|\bపుట్టాను\b|\bऔर\b|\bमेरी\b|\bजन्म\b)\s*/iu)[0]
   value = value.replace(/\s+/g, ' ').trim()
   if (!value) return { ok: false, error: 'empty', errorType: 'empty' }
   if (/\d/.test(value)) return { ok: false, error: 'name_digits', errorType: 'name_digits' }
+  if (value.split(' ').length > 6) return { ok: false, error: 'name_long', errorType: 'name_long' }
   value = value.replace(/[^\p{L}\p{M}\s.'-]/gu, '').trim()
   if (value.replace(/[\s.'-]/g, '').length < 2) return { ok: false, error: 'name_short', errorType: 'name_short' }
   // UIDAI asks for capital letters. Only Latin script has case.
@@ -431,6 +444,19 @@ export function parseEmail(raw: string): ParseResult {
 }
 
 // ---------------------------------------------------------------------------
+// Questions
+// ---------------------------------------------------------------------------
+
+const QUESTION_WORDS = /^(why|what|how|which|where|when|who|whom|whose|is it|is this|can i|can you|could you|should i|do i|does|will|would|are you)\b|\b(why|what does|what is|how do|how to|which one|is it safe|will they|will someone|do i need|should i)\b|ఎందుకు|ఏమిటి|ఏంటి|ఎలా|ఏది|ఎక్కడ|ఎవరు|ఎప్పుడు|ఎవరైనా|చూస్తారా|కావాలా|ఉందా\?|क्यों|क्या|कैसे|कौन|कहाँ|कहां|कब|किसलिए|देखेगा|चाहिए\?/iu
+
+/** True when the message is a question to the agent rather than an answer. */
+export function looksLikeQuestion(message: string, strict = false): boolean {
+  const text = clean(message).toLowerCase()
+  if (QUESTION_WORDS.test(text)) return true
+  return !strict && /\?\s*$/.test(text) && text.split(/\s+/).length > 2
+}
+
+// ---------------------------------------------------------------------------
 // Main entry point
 // ---------------------------------------------------------------------------
 
@@ -442,7 +468,37 @@ export function optionLabels(field: FormField, lang: Lang): string[] {
  * Parse an answer for a given field. `strict=false` is used when the text came from a model
  * that already normalised the value (we still validate it).
  */
-export function parseAnswer(field: FormField, raw: string): ParseResult & { vars?: Record<string, string | number> } {
+// Spoken answers come wrapped in filler: "it's Achampet", "I live in Achampet", "Achampet only sir".
+const LEAD_IN = new RegExp(
+  '^(?:' + [
+    'so', 'ok', 'okay', 'yes', 'yeah', 'yup', 'um+', 'uh+', 'hmm+', 'well', 'actually', 'basically', 'sir', 'madam', 'mam', 'ma\'am', 'ji', 'andi',
+    'it is called', 'it\'s called', 'its called', 'it is named', 'its name is', 'the name is', 'name is', 'called', 'named',
+    'it is', 'it\'s', 'its', 'it was', 'it will be', 'that is', 'that\'s', 'thats', 'this is', 'there is',
+    'i live in', 'i live at', 'i am living in', 'i\'m living in', 'i stay in', 'i stay at', 'i am staying in', 'we live in', 'we stay in',
+    'i am from', 'i\'m from', 'im from', 'we are from', 'we\'re from', 'i belong to', 'i come from',
+    'my [\\w ]{1,30}? is', 'our [\\w ]{1,30}? is', 'the [\\w ]{1,30}? is',
+    'it\'s in', 'its in', 'it is in', 'it\'s at', 'it is at', 'it\'s near', 'its near',
+  ].join('|') + ')[\\s,]+',
+  'i',
+)
+const TRAIL = /[\s,]+(?:only|sir|madam|mam|please|ok|okay|ji|andi|garu|that's it|thats it|thank you|thanks)$/i
+
+/** Removes spoken filler around a free-text answer. */
+export function stripLeadIn(text: string): string {
+  let value = text.replace(/[‘’`´]/g, "'").replace(/[.!?]+$/, '').trim()
+  for (let i = 0; i < 4; i += 1) {
+    const next = value.replace(LEAD_IN, '').replace(TRAIL, '').replace(/[.!?]+$/, '').trim()
+    if (next === value || !next) break
+    value = next
+  }
+  return value
+}
+
+export function parseAnswer(
+  field: FormField,
+  raw: string,
+  knownPlaces: string[] = [],
+): ParseResult & { vars?: Record<string, string | number> } {
   const text = clean(raw)
   if (!text) return { ok: false, error: 'empty', errorType: 'empty' }
   switch (field.kind) {
@@ -461,7 +517,7 @@ export function parseAnswer(field: FormField, raw: string): ParseResult & { vars
       if (!digits) return { ok: false, error: 'number_missing', errorType: 'number_missing' }
       if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2)
       if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1)
-      if (digits.length !== 10) return { ok: false, error: 'mobile_length', errorType: 'mobile_length', vars: { count: digits.length } }
+      if (digits.length !== 10) return { ok: false, error: 'mobile_length', errorType: 'mobile_length', vars: { count: digits.length, heard: spacedDigits(digits), digits } }
       if (!/^[6-9]/.test(digits)) return { ok: false, error: 'mobile_start', errorType: 'mobile_start' }
       return { ok: true, value: digits, display: `${digits.slice(0, 5)} ${digits.slice(5)}` }
     }
@@ -470,13 +526,13 @@ export function parseAnswer(field: FormField, raw: string): ParseResult & { vars
     case 'pincode': {
       const digits = digitsFrom(text)
       if (!digits) return { ok: false, error: 'number_missing', errorType: 'number_missing' }
-      if (!/^[1-9]\d{5}$/.test(digits)) return { ok: false, error: 'pincode_invalid', errorType: 'pincode_invalid' }
+      if (!/^[1-9]\d{5}$/.test(digits)) return { ok: false, error: 'pincode_invalid', errorType: 'pincode_invalid', vars: { count: digits.length, heard: spacedDigits(digits), digits } }
       return { ok: true, value: digits, display: `${digits.slice(0, 3)} ${digits.slice(3)}` }
     }
     case 'aadhaar': {
       const digits = digitsFrom(text)
       if (!digits) return { ok: false, error: 'number_missing', errorType: 'number_missing' }
-      if (digits.length !== 12) return { ok: false, error: 'aadhaar_length', errorType: 'aadhaar_length', vars: { count: digits.length } }
+      if (digits.length !== 12) return { ok: false, error: 'aadhaar_length', errorType: 'aadhaar_length', vars: { count: digits.length, heard: spacedDigits(digits), digits } }
       if (!/^[2-9]/.test(digits) || !verhoeffValid(digits)) return { ok: false, error: 'aadhaar_checksum', errorType: 'aadhaar_checksum' }
       const spaced = `${digits.slice(0, 4)} ${digits.slice(4, 8)} ${digits.slice(8)}`
       return { ok: true, value: spaced, display: spaced }
@@ -530,17 +586,22 @@ export function parseAnswer(field: FormField, raw: string): ParseResult & { vars
     }
     case 'text':
     default: {
-      let value = text
-        .replace(/^(?:it is|it's|its|my .{1,30}? is|the .{1,30}? is)\s+/i, '')
-        .replace(/[.!?]+$/, '')
-        .trim()
+      let value = stripLeadIn(text)
       if (!value) return { ok: false, error: 'empty', errorType: 'empty' }
+      // Speech-to-text spells place names by sound ("Hyderbat"); put the real name back.
+      const mode = placeMode(field.id)
+      if (mode) value = correctPlaces(value, { loose: mode === 'only', extra: knownPlaces })
       if (/^\p{ASCII}+$/u.test(value)) value = value.toUpperCase()
       const max = field.maxLength ?? 120
       if (value.length > max) return { ok: false, error: 'too_long', errorType: 'too_long' }
       return { ok: true, value }
     }
   }
+}
+
+/** "63032296" -> "6303 2296" so people can see exactly which digits were heard. */
+export function spacedDigits(digits: string): string {
+  return digits.replace(/(\d{4})(?=\d)/g, '$1 ')
 }
 
 /** How a stored value is read aloud / shown. */

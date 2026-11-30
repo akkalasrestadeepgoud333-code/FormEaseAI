@@ -19,7 +19,9 @@ Budget: **₹0**. Hosting is a free Cloudflare Worker, D1 database and Workers A
 - **Works offline.** If the internet or the AI quota runs out, the same rule engine runs in the browser, so nobody gets stuck. Answers are saved on the device and can be continued later.
 - **Private by design.** Answers stay on the device. Nothing is submitted anywhere. The agent never asks for an OTP, password or bank PIN.
 
-Other forms: PAN card, passport, learner driving licence, scholarship (NSP), bank account (KYC), GST registration.
+Other forms: PAN card (new Form 93, Income-tax Rules 2026), Income / Caste / Residence certificates (Tahsildar via MeeSeva), Death certificate (MeeSeva / C&DMA), passport, learner driving licence, scholarship (NSP), bank account (KYC), GST registration.
+
+To add a new form, copy one entry in `shared/forms/templates.ts`. Give every field a question, a reason ("why") and an example in all three languages, then add a full test conversation in `tests/forms.test.ts`.
 
 ## How it works
 
@@ -52,7 +54,15 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. The app uses the live Cloudflare backend automatically, so you don't need to run a server. To develop against your own Worker:
+Open `http://localhost:5173`. The app uses the live Cloudflare backend automatically, so you don't need to run a server.
+
+To test backend changes on your own PC before deploying, run the new backend and the website together:
+
+```bash
+npm run dev:local        # website http://localhost:5173 + backend http://localhost:8787
+```
+
+To develop against your own deployed Worker:
 
 ```bash
 VITE_API_URL=https://YOUR-WORKER.workers.dev npm run dev

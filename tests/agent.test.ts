@@ -1,6 +1,6 @@
 // Run with: npm test
 // Tests the Worker voice agent with a fake AI model (no network, no Cloudflare account needed).
-import { formTurn } from '../worker/src/agent'
+import { formTurn, redact } from '../worker/src/agent'
 import { findTemplate } from '../shared/forms/templates'
 import type { Env } from '../worker/src/types'
 
@@ -18,14 +18,19 @@ function truthy(name: string, value: unknown) { eq(name, Boolean(value), true) }
 let calls = 0
 let nextReply: unknown = {}
 let fail = false
+// Like the real Workers AI binding, run() uses a private field, so it only works when it is
+// called as a method. (A detached call crashed every AI request once — this test guards it.)
+class FakeAi {
+  #options = { ready: true }
+  async run() {
+    if (!this.#options.ready) throw new Error('not ready')
+    calls += 1
+    if (fail) throw new Error('4006: you have used up your daily free allocation of 10,000 neurons')
+    return { response: JSON.stringify(nextReply) }
+  }
+}
 const env = {
-  AI: {
-    run: async () => {
-      calls += 1
-      if (fail) throw new Error('4006: you have used up your daily free allocation of 10,000 neurons')
-      return { response: JSON.stringify(nextReply) }
-    },
-  },
+  AI: new FakeAi(),
   DB: null,
   ASSETS: null,
   AI_MODELS: '@cf/test/model-a',
@@ -35,6 +40,16 @@ const aadhaar = findTemplate('aadhaar-card')
 const base = { purpose: 'Enrolment', resident_status: 'Resident Indian' }
 
 async function main() {
+  // 0. the AI binding must really be called (not crash before reaching it)
+  calls = 0
+  nextReply = { intent: 'question', updates: [], emotion: 'curious', reply: 'ok' }
+  await formTurn(env, { template: aadhaar, values: base, message: 'why do you need my name, what is it used for?', lang: 'en', current: 'full_name' })
+  eq('binding: AI actually called', calls, 1)
+
+  // privacy: numbers and emails from earlier turns are hidden from the AI provider
+  eq('redact numbers', redact('my aadhaar is 4991 1866 5246 and mobile 98480-12345'), 'my aadhaar is [12 digits] and mobile [10 digits]')
+  eq('redact email', redact('mail ravi.k@gmail.com'), 'mail [email]')
+
   // 1. several details in one sentence
   calls = 0
   nextReply = { intent: 'answer', updates: [{ field: 'full_name', value: 'Ravi Kumar' }, { field: 'date_of_birth', value: '1990-05-05' }], emotion: 'neutral', reply: 'Thank you!' }
@@ -94,7 +109,18 @@ async function main() {
   eq('fallback: provider on cooldown, no retry', calls, 0)
   fail = false
 
-  // 9. model cannot skip a required field
+  // 9. the reported bug through the AI path: model wrongly proposes "2222", engine rebuilds the number
+  calls = 0
+  nextReply = { intent: 'answer', updates: [{ field: 'mobile', value: '63032296' }], emotion: 'neutral', reply: '' }
+  turn = await formTurn(env, { template: aadhaar, values: atMobile, message: 'my number is 630322 96', lang: 'en', current: 'mobile' })
+  eq('ai repair: first try rejected', turn.current, 'mobile')
+  calls = 0
+  turn = await formTurn(env, { template: aadhaar, values: turn.values, message: 'exactly like I said 22 22', lang: 'en', current: 'mobile' })
+  eq('ai repair: no AI call needed', calls, 0)
+  eq('ai repair: proposes', turn.values._pending_mobile, '6303222296')
+  turn = await formTurn(env, { template: aadhaar, values: turn.values, message: 'haan sahi hai', lang: 'hi', current: 'mobile' })
+  eq('ai repair: confirmed in Hindi', turn.values.mobile, '6303222296')
+
   console.log(`\n${passed} passed, ${failed} failed`)
   if (failed) process.exit(1)
 }

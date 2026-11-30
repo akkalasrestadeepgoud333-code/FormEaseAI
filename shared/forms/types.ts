@@ -59,6 +59,8 @@ export type FormField = {
   section?: string
   /** Read the value back to the user after it is captured (important numbers, names, dates). */
   confirm?: boolean
+  /** Printed as First / Middle / Last name boxes on the PDF (PAN Form 93). */
+  splitName?: boolean
   maxLength?: number
 }
 
