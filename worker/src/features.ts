@@ -478,13 +478,13 @@ async function checkDocket(
   const template = findTemplate(formKey)
   const code = codeFor(language)
   const sourceUrl = OFFICIAL_FORM_URLS[template.key] ?? template.source_url
-  const fields = template.fields.map((field) => ({ id: field.id, label: str(field.labels[code] ?? field.labels.en, 160) }))
+  const fields = template.fields.map((field) => ({ id: field.id, label: str((field.labels as Record<string, string>)[code] ?? field.labels.en, 160) }))
   const knownFields = new Set(fields.map((field) => field.id))
   const data = object(
     await chatJson<unknown>(
       env,
       docketSystem(language, fields),
-      JSON.stringify({ form_key: template.key, title: template.title[code] ?? template.title.en, source_url: sourceUrl, values, documents, language }),
+      JSON.stringify({ form_key: template.key, title: (template.title as Record<string, string>)[code] ?? template.title.en, source_url: sourceUrl, values, documents, language }),
     ),
   )
   const findings: DocketFinding[] = array(data.findings)
@@ -511,7 +511,7 @@ async function checkDocket(
   return {
     language,
     form_key: template.key,
-    title: str(template.title[code] ?? template.title.en, 180),
+    title: str((template.title as Record<string, string>)[code] ?? template.title.en, 180),
     source_url: sourceUrl,
     draft_id: await fingerprint({ form_key: template.key, values, documents, language }),
     checked_fields: Math.min(fields.length, Math.max(checked, reported)),

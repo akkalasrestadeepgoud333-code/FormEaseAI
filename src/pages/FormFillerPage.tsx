@@ -1,3 +1,5 @@
+import { isRequired, isVisible } from '../../shared/forms/engine'
+import type { FormField as SharedField } from '../../shared/forms/types'
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Download, FileCheck2, FileText, Mic, Sparkles, Square, UploadCloud, Volume2 } from 'lucide-react'
 import { CameraCapture } from '../components/CameraCapture'
@@ -97,9 +99,13 @@ export function FormFillerPage() {
   }, [user])
 
   const template = analysis?.template ?? templates.find((item) => item.key === selectedKey) ?? null
+  // Only fields that apply to this person's answers (e.g. Aadhaar "update" questions only for updates).
+  const activeFields = template
+    ? template.fields.filter((field) => isVisible(field as unknown as SharedField, values))
+    : []
   const missing = template
-    ? template.fields
-        .filter((field) => !values[field.id]?.trim())
+    ? activeFields
+        .filter((field) => isRequired(field as unknown as SharedField, values) && !values[field.id]?.trim())
         .map((field) => ({
           id: field.id,
           label: fieldLabel(field, code),
@@ -466,7 +472,7 @@ export function FormFillerPage() {
               )}
 
               <div className="mt-4 space-y-4">
-                {template.fields.map((field) => (
+                {activeFields.map((field) => (
                   <div key={field.id} className="rounded-lg border border-line bg-canvas p-3">
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex flex-wrap items-center gap-2">

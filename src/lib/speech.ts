@@ -690,7 +690,23 @@ function speechLocale(locale: string) {
   const language = normalizeLanguage(locale)
   if (language === 'telugu') return 'te-IN'
   if (language === 'hindi') return 'hi-IN'
-  return 'en-US'
+  return 'en-IN'
+}
+
+/** Split long replies into sentence-sized pieces; some browsers stop speaking after ~15 seconds. */
+function speechChunks(text: string): string[] {
+  const sentences = text.replace(/\s+/g, ' ').trim().match(/[^.!?।]+[.!?।]*\s*/g) ?? [text]
+  const chunks: string[] = []
+  let current = ''
+  for (const sentence of sentences) {
+    if ((current + sentence).length > 180 && current) {
+      chunks.push(current.trim())
+      current = ''
+    }
+    current += sentence
+  }
+  if (current.trim()) chunks.push(current.trim())
+  return chunks
 }
 
 export function cancelSpeech() {
@@ -745,16 +761,22 @@ export function speak(text: string, locale: string, handlers: SpeechHandlers = {
     handlers.onError?.('Speech output is not supported in this browser.')
     return false
   }
-  const utterance = new SpeechSynthesisUtterance(text)
   const voice = findVoice(targetLocale)
-  utterance.lang = voice?.lang ?? targetLocale
-  if (voice) utterance.voice = voice
-  utterance.volume = speechVolume
-  utterance.rate = clampRate(speechRate * rateMultiplier)
-  utterance.pitch = 1
-  utterance.onstart = () => handlers.onStart?.()
-  utterance.onend = () => handlers.onEnd?.()
-  utterance.onerror = (event) => handlers.onError?.(`Speech output failed: ${event.error}`)
-  window.speechSynthesis.speak(utterance)
+  const chunks = speechChunks(text)
+  chunks.forEach((chunk, index) => {
+    const utterance = new SpeechSynthesisUtterance(chunk)
+    utterance.lang = voice?.lang ?? targetLocale
+    if (voice) utterance.voice = voice
+    utterance.volume = speechVolume
+    utterance.rate = clampRate(speechRate * rateMultiplier)
+    utterance.pitch = 1
+    if (index === 0) utterance.onstart = () => handlers.onStart?.()
+    if (index === chunks.length - 1) utterance.onend = () => handlers.onEnd?.()
+    utterance.onerror = (event) => {
+      if (event.error === 'interrupted' || event.error === 'canceled') return
+      handlers.onError?.(`Speech output failed: ${event.error}`)
+    }
+    window.speechSynthesis.speak(utterance)
+  })
   return true
 }

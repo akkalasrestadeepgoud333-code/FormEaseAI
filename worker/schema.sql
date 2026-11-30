@@ -25,5 +25,11 @@ CREATE TABLE IF NOT EXISTS records (
   PRIMARY KEY (user_id, collection, id)
 );
 
+CREATE TABLE IF NOT EXISTS web_fact_cache (
+  key TEXT PRIMARY KEY,
+  payload TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_records_lookup ON records(user_id, collection, updated_at);

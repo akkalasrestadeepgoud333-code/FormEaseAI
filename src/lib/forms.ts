@@ -336,6 +336,26 @@ export async function downloadFilledPdf(
   values: Record<string, string>,
   language: string,
 ): Promise<void> {
+  // Built on the device so Telugu and Hindi text prints correctly (see lib/pdf.ts).
+  const [{ buildFormPdf, savePdf }, { findTemplate, isKnownTemplate }, { toLang }] = await Promise.all([
+    import('./pdf'),
+    import('../../shared/forms/templates'),
+    import('../../shared/forms/i18n'),
+  ])
+  if (isKnownTemplate(formKey)) {
+    const template = findTemplate(formKey)
+    const lang = toLang(language)
+    const blob = await buildFormPdf({
+      template,
+      values,
+      lang,
+      nextSteps: template.next_steps?.[lang] ?? template.next_steps?.en,
+      consentText: 'I confirm these details are correct, and I will submit this form myself at the official office or website.',
+      draftNote: 'This is a filled draft to help you. It is not submitted anywhere.',
+    })
+    await savePdf(blob, `${formKey}_filled.pdf`)
+    return
+  }
   const response = await fetch(`${API_BASE}/api/forms/pdf`, {
     method: 'POST',
     credentials: 'include',
@@ -346,16 +366,8 @@ export async function downloadFilledPdf(
     const detail = await response.json().catch(() => ({ detail: 'PDF creation failed' }))
     throw new Error(detail.detail ?? 'PDF creation failed')
   }
-
-  const blob = await response.blob()
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = `${formKey}_filled.pdf`
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  URL.revokeObjectURL(url)
+  const { savePdf: save } = await import('./pdf')
+  await save(await response.blob(), `${formKey}_filled.pdf`)
 }
 
 export async function downloadDocumentPdf(input: {

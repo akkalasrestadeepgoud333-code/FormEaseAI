@@ -1,17 +1,70 @@
 import type { Env } from './types'
 import { bytesToBase64, extractJson, languageCode } from './util'
 
-const PRIMARY_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+// ---------------------------------------------------------------------------
+// Zero-budget model routing
+//
+// 1. Google Gemini (free tier)  — only if GEMINI_API_KEY secret is set. Best Telugu/Hindi quality.
+// 2. Groq (free tier)           — only if GROQ_API_KEY secret is set. Very fast.
+// 3. Cloudflare Workers AI      — always available, 10,000 free neurons per day.
+//    Gemma 4 26B-A4B costs ~1/4 of Llama 3.3 70B per turn and is strong in Indian languages,
+//    so the free daily allowance lasts about four times longer.
+//
+// A provider that reports a quota / rate limit is skipped for a while instead of being retried
+// on every request. When everything is unavailable the caller falls back to the rule engine.
+// ---------------------------------------------------------------------------
+
+export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string }
+export type ChatOptions = { json?: boolean; maxTokens?: number; temperature?: number; timeoutMs?: number }
+export type ChatResult = { text: string; model: string }
+
+const DEFAULT_WORKERS_MODELS = [
+  '@cf/google/gemma-4-26b-a4b-it',
+  '@cf/meta/llama-4-scout-17b-16e-instruct',
+  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+]
+
+const cooldownUntil = new Map<string, number>()
+
+function coolingDown(name: string): boolean {
+  return (cooldownUntil.get(name) ?? 0) > Date.now()
+}
+
+function coolDown(name: string, detail: string) {
+  const quota = /quota|free allocation|rate.?limit|429|4006|exceeded|daily|neurons/i.test(detail)
+  // quota: wait 30 min; model missing / bad request: 6 h; other transient errors: 1 min
+  const missing = /not found|no such model|unknown model|5007|invalid model|does not exist/i.test(detail)
+  cooldownUntil.set(name, Date.now() + (missing ? 6 * 3600_000 : quota ? 30 * 60_000 : 60_000))
+}
+
+export function providerStatus(env: Env): Array<{ name: string; available: boolean }> {
+  const names = [
+    ...(env.GEMINI_API_KEY ? [`gemini:${env.GEMINI_MODEL || 'gemini-flash-latest'}`] : []),
+    ...(env.GROQ_API_KEY ? [`groq:${env.GROQ_MODEL || 'llama-3.3-70b-versatile'}`] : []),
+    ...workersModels(env),
+  ]
+  return names.map((name) => ({ name, available: !coolingDown(name) }))
+}
+
+function workersModels(env: Env): string[] {
+  const configured = (env.AI_MODELS ?? '').split(',').map((m) => m.trim()).filter(Boolean)
+  return configured.length ? configured : DEFAULT_WORKERS_MODELS
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object') return null
   return value as Record<string, unknown>
 }
 
+function stripThinking(text: string): string {
+  return text.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^\s*<\|?channel\|?>[\s\S]*?<\|?message\|?>/i, '').trim()
+}
+
 function modelText(result: unknown): string {
   const value = asRecord(result)
-  if (!value) return ''
+  if (!value) return typeof result === 'string' ? result : ''
   if (typeof value.response === 'string') return value.response
+  if (value.response && typeof value.response === 'object') return JSON.stringify(value.response)
   const output = asRecord(value.output)
   if (typeof output?.text === 'string') return output.text
   if (Array.isArray(value.choices)) {
@@ -22,32 +75,129 @@ function modelText(result: unknown): string {
   return ''
 }
 
-export async function chatText(env: Env, system: string, prompt: string): Promise<string> {
-  const result = await env.AI.run(PRIMARY_MODEL, {
-    messages: [
-      { role: 'system', content: system },
-      { role: 'user', content: prompt },
-    ],
-    max_tokens: 2048,
-    temperature: 0.2,
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
   })
-  const text = modelText(result)
-  if (!text.trim()) throw new Error('Workers AI returned an empty response')
-  return text
+}
+
+async function openAiCompatible(
+  url: string,
+  key: string,
+  model: string,
+  messages: ChatMessage[],
+  options: ChatOptions,
+): Promise<string> {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model,
+      messages,
+      temperature: options.temperature ?? 0.3,
+      max_tokens: options.maxTokens ?? 600,
+      ...(options.json ? { response_format: { type: 'json_object' } } : {}),
+    }),
+    signal: AbortSignal.timeout(options.timeoutMs ?? 12000),
+  })
+  if (!response.ok) throw new Error(`HTTP ${response.status}: ${(await response.text()).slice(0, 200)}`)
+  return modelText(await response.json())
+}
+
+/** Multi-turn chat with automatic provider fallback. Throws only when every provider failed. */
+export async function chat(env: Env, messages: ChatMessage[], options: ChatOptions = {}): Promise<ChatResult> {
+  const errors: string[] = []
+  const attempts: Array<{ name: string; run: () => Promise<string> }> = []
+  if (env.GEMINI_API_KEY) {
+    const model = env.GEMINI_MODEL || 'gemini-flash-latest'
+    attempts.push({
+      name: `gemini:${model}`,
+      run: () => openAiCompatible('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', env.GEMINI_API_KEY!, model, messages, options),
+    })
+  }
+  if (env.GROQ_API_KEY) {
+    const model = env.GROQ_MODEL || 'llama-3.3-70b-versatile'
+    attempts.push({
+      name: `groq:${model}`,
+      run: () => openAiCompatible('https://api.groq.com/openai/v1/chat/completions', env.GROQ_API_KEY!, model, messages, options),
+    })
+  }
+  for (const model of workersModels(env)) {
+    attempts.push({
+      name: model,
+      run: async () => {
+        const run = env.AI.run as (model: string, input: Record<string, unknown>) => Promise<unknown>
+        const result = await withTimeout(
+          run(model, { messages, max_tokens: options.maxTokens ?? 600, temperature: options.temperature ?? 0.3 }),
+          options.timeoutMs ?? 15000,
+          model,
+        )
+        return modelText(result)
+      },
+    })
+  }
+
+  for (const attempt of attempts) {
+    if (coolingDown(attempt.name)) continue
+    try {
+      const text = stripThinking(await attempt.run())
+      if (!text) throw new Error('empty response')
+      if (options.json) extractJson(text) // throws if not JSON, so we try the next model
+      return { text, model: attempt.name.replace(/^@cf\/[^/]+\//, '') }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      errors.push(`${attempt.name}: ${detail}`)
+      console.warn('llm_provider_failed', attempt.name, detail.slice(0, 200))
+      if (!/not valid json|unexpected token|json/i.test(detail)) coolDown(attempt.name, detail)
+    }
+  }
+  throw new Error(`All AI providers failed. ${errors.join(' | ').slice(0, 600)}`)
+}
+
+export async function chatJsonMessages<T>(env: Env, messages: ChatMessage[], options: ChatOptions = {}): Promise<{ data: T; model: string }> {
+  const result = await chat(env, messages, { ...options, json: true })
+  return { data: extractJson(result.text) as T, model: result.model }
+}
+
+// Older single-prompt helpers, kept for the other API modules. They now use the same fallback chain.
+export async function chatText(env: Env, system: string, prompt: string): Promise<string> {
+  const result = await chat(env, [
+    { role: 'system', content: system },
+    { role: 'user', content: prompt },
+  ], { maxTokens: 1024, temperature: 0.25 })
+  return result.text
 }
 
 export async function chatJson<T>(env: Env, system: string, prompt: string): Promise<T> {
-  const text = await chatText(env, `${system}\nReturn only valid JSON. No markdown.`, prompt)
-  return extractJson(text) as T
+  const { data } = await chatJsonMessages<T>(env, [
+    { role: 'system', content: `${system}\nReturn only valid JSON. No markdown.` },
+    { role: 'user', content: prompt },
+  ], { maxTokens: 1024, temperature: 0.25 })
+  return data
 }
 
 export async function transcribeAudio(env: Env, audio: Uint8Array, language: string): Promise<string> {
   const code = languageCode(language)
+  const prompts: Record<string, string> = {
+    en: 'Transcribe exactly. Names, numbers, PIN codes and Aadhaar numbers must be written as digits.',
+    te: 'తెలుగులో ఉన్నది ఉన్నట్లు రాయండి. అంకెలను సంఖ్యలుగా రాయండి. Aadhaar, PIN code, mobile number.',
+    hi: 'हिंदी में जैसा बोला गया वैसा लिखें। अंक संख्याओं में लिखें। Aadhaar, PIN code, mobile number.',
+  }
   const input: Record<string, unknown> = {
     audio: bytesToBase64(audio),
     task: 'transcribe',
     vad_filter: true,
-    initial_prompt: 'Transcribe exactly in the spoken language. Do not translate names or document numbers.',
+    initial_prompt: prompts[code] ?? prompts.en,
   }
   if (code === 'en' || code === 'hi' || code === 'te') input.language = code
   const run = env.AI.run as (model: string, input: Record<string, unknown>) => Promise<unknown>

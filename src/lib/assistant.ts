@@ -163,6 +163,60 @@ export const assistantUiCopy: Record<Language, {
   },
 }
 
+function fallbackCurrentFactReply(input: string, language: Language): AssistantReply | null {
+  const value = input.toLowerCase().trim()
+  const cmQuestion = /\bcm\b|\bchief minister\b|ముఖ్యమంత్రి|సిఎం|సీఎం|मुख्यमंत्री|सीएम/i.test(value)
+  if (!cmQuestion) return null
+  const telanganaSource: AssistantSource = {
+    title: 'Telangana State Portal - Chief Minister',
+    url: 'https://www.telangana.gov.in/government/chief-minister',
+    last_checked: '2026-11-30',
+    excerpt: 'The Telangana State Portal lists Sri Anumula Revanth Reddy as the Chief Minister.',
+  }
+  const direct = (intro: string, source?: AssistantSource): AssistantReply => ({
+    intro,
+    sections: source ? [{ title: 'Verified source', items: [source.excerpt] }] : [],
+    note: '',
+    suggested: source ? [`Check the official ${source.title} page`] : [],
+    engine: source ? 'official-fact' : 'safe-local-fallback',
+    sourceCount: source ? 1 : 0,
+    sources: source ? [source] : [],
+    refusal_receipt: null,
+    language,
+    model: source ? 'official-fact' : 'deterministic',
+    emotion: 'neutral',
+    tone: 'warm',
+    pace: 1,
+  })
+  if (/telangana|తెలంగాణ|तेलंगाना/i.test(value)) {
+    return direct(
+      language === 'Telugu'
+        ? 'తెలంగాణ ముఖ్యమంత్రి శ్రీ ఎ. రేవంత్ రెడ్డి. ఈ వివరాలు తెలంగాణ ప్రభుత్వ అధికారిక పోర్టల్\u200cలో ఉన్నాయి.'
+        : language === 'Hindi'
+          ? 'तेलंगाना के मुख्यमंत्री श्री ए. रेवंत रेड्डी हैं। यह जानकारी तेलंगाना सरकार के आधिकारिक पोर्टल पर है।'
+          : 'The Chief Minister of Telangana is A. Revanth Reddy. This is listed on the Telangana government official portal.',
+      telanganaSource,
+    )
+  }
+  if (/india|indian|ఇండియా|భారత|भारत/i.test(value)) {
+    return direct(
+      language === 'Telugu'
+        ? 'భారతదేశానికి ముఖ్యమంత్రి లేరు; ప్రధాన మంత్రి ఉంటారు. ప్రస్తుత ప్రధాన మంత్రి నరేంద్ర మోదీ.'
+        : language === 'Hindi'
+          ? 'भारत के मुख्यमंत्री नहीं होते; भारत के प्रधानमंत्री होते हैं। वर्तमान प्रधानमंत्री नरेंद्र मोदी हैं।'
+          : 'India does not have a Chief Minister; it has a Prime Minister. The Prime Minister of India is Narendra Modi.',
+    )
+  }
+  return direct(
+    language === 'Telugu'
+      ? 'ఏ రాష్ట్ర ముఖ్యమంత్రిని అడుగుతున్నారు? మీరు తెలంగాణ అడిగితే, ముఖ్యమంత్రి శ్రీ ఎ. రేవంత్ రెడ్డి.'
+      : language === 'Hindi'
+        ? 'आप किस राज्य के मुख्यमंत्री के बारे में पूछ रहे हैं? अगर तेलंगाना पूछ रहे हैं, तो मुख्यमंत्री श्री ए. रेवंत रेड्डी हैं।'
+        : "Which state's Chief Minister do you mean? If you mean Telangana, the Chief Minister is A. Revanth Reddy.",
+    telanganaSource,
+  )
+}
+
 export function fallbackAssistantReply(
   input: string,
   language: Language,
@@ -171,6 +225,8 @@ export function fallbackAssistantReply(
   const say = (english: string, telugu: string, hindi: string) =>
     language === 'Telugu' ? telugu : language === 'Hindi' ? hindi : english
   const value = input.toLowerCase()
+  const factReply = fallbackCurrentFactReply(input, language)
+  if (factReply) return factReply
   const previous = [...history].reverse().find((item) => item?.role === 'user' && typeof item.text === 'string') as
     | { text: string }
     | undefined

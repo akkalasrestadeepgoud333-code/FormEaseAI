@@ -30,8 +30,12 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Test form engine
+        run: npm test
       - name: Build frontend
         run: npm run build
+      - name: Single-page app fallback (deep links like /fill/aadhaar-card)
+        run: cp dist/index.html dist/404.html
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact

@@ -2,8 +2,8 @@
   "name": "FormEase AI",
   "short_name": "FormEase",
   "description": "Local multilingual paperwork assistant for applications, forms and documents.",
-  "start_url": "/",
-  "scope": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",
   "background_color": "#f7f7f4",
@@ -12,25 +12,25 @@
   "dir": "ltr",
   "icons": [
     {
-      "src": "/icon-192.png",
+      "src": "icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-512.png",
+      "src": "icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-maskable-512.png",
+      "src": "icon-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "/favicon.svg",
+      "src": "favicon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
@@ -38,19 +38,19 @@
   ],
   "shortcuts": [
     {
-      "name": "AI Assistant",
-      "short_name": "Assistant",
-      "url": "/assistant"
+      "name": "Fill a form",
+      "short_name": "Fill",
+      "url": "fill"
     },
     {
-      "name": "Form Workspace",
-      "short_name": "Forms",
-      "url": "/forms"
+      "name": "Ask a question",
+      "short_name": "Ask",
+      "url": "assistant"
     },
     {
       "name": "Recovery Lab",
       "short_name": "Recovery",
-      "url": "/recovery"
+      "url": "recovery"
     }
   ]
 }

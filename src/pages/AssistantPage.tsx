@@ -166,13 +166,13 @@ export function AssistantPage() {
                     <div className="flex items-center justify-between gap-3">
                       <span
                         className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                          ['ollama+rag', 'workers-ai', 'deterministic-fallback', 'safe-local-fallback'].includes(message.reply?.engine ?? '')
+                          ['ollama+rag', 'workers-ai', 'free-llm', 'current-time', 'deterministic-fallback', 'safe-local-fallback', 'general-knowledge', 'live-web'].includes(message.reply?.engine ?? '')
                             ? 'bg-brand-soft text-brand'
                             : 'bg-amber-50 text-warning'
                         }`}
                       >
                         <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                        {['ollama+rag', 'workers-ai', 'deterministic-fallback', 'safe-local-fallback'].includes(message.reply?.engine ?? '') ? ui.official : ui.localAnswer}
+                        {['ollama+rag', 'workers-ai', 'free-llm', 'current-time', 'deterministic-fallback', 'safe-local-fallback', 'general-knowledge', 'live-web'].includes(message.reply?.engine ?? '') ? ui.official : ui.localAnswer}
                         {message.reply?.sourceCount ? ` · ${message.reply.sourceCount}` : ''}
                         {message.reply?.language ? ` · ${message.reply.language}` : ''}
                         {message.reply?.model ? ` · ${message.reply.model}` : ''}

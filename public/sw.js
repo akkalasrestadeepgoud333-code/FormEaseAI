@@ -1,16 +1,16 @@
-const CACHE_NAME = 'formease-shell-v1'
+const CACHE_NAME = 'formease-shell-v2'
 const SHELL = [
-  '/',
-  '/index.html',
-  '/favicon.svg',
-  '/manifest.webmanifest',
-  '/icon-192.png',
-  '/icon-512.png',
-  '/icon-maskable-512.png',
+  './',
+  './index.html',
+  './favicon.svg',
+  './manifest.webmanifest',
+  './icon-192.png',
+  './icon-512.png',
+  './icon-maskable-512.png',
 ]
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()))
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL).catch(() => undefined)).then(() => self.skipWaiting()))
 })
 
 self.addEventListener('activate', (event) => {
@@ -26,7 +26,7 @@ self.addEventListener('fetch', (event) => {
   const request = event.request
   if (request.method !== 'GET') return
   const url = new URL(request.url)
-  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return
+  if (url.origin !== self.location.origin || url.pathname.includes('/api/')) return
 
   event.respondWith(
     fetch(request)
@@ -39,7 +39,7 @@ self.addEventListener('fetch', (event) => {
         const cached = await caches.match(request)
         if (cached) return cached
         if (request.mode === 'navigate') {
-          const shell = await caches.match('/index.html')
+          const shell = await caches.match(new URL('./index.html', self.registration.scope).href)
           if (shell) return shell
         }
         return Response.error()

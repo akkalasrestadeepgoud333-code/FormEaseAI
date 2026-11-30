@@ -10,6 +10,8 @@ import { DashboardPage } from './pages/DashboardPage'
 import { DiscoveryPage } from './pages/DiscoveryPage'
 import { FeatureLabPage } from './pages/FeatureLabPage'
 import { FormFillerPage } from './pages/FormFillerPage'
+import { GuidedFormPage } from './pages/GuidedFormPage'
+import { HomePage } from './pages/HomePage'
 import { LandingPage } from './pages/LandingPage'
 import { LoginPage } from './pages/LoginPage'
 import { MobileSetupPage } from './pages/MobileSetupPage'
@@ -33,13 +35,16 @@ function NotFoundPage() {
 
 export default function App() {
   return (
-    <BrowserRouter>
+    <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/+$/, '') || undefined}>
       <LanguageProvider>
         <AuthProvider>
           <AgentProvider>
             <Routes>
             <Route element={<Layout />}>
-              <Route path="/" element={<LandingPage />} />
+              <Route path="/" element={<HomePage />} />
+              <Route path="/welcome" element={<LandingPage />} />
+              <Route path="/fill" element={<GuidedFormPage />} />
+              <Route path="/fill/:key" element={<GuidedFormPage />} />
               <Route path="/applications" element={<DiscoveryPage />} />
               <Route path="/applications/:id" element={<ApplicationDetailPage />} />
               <Route path="/assistant" element={<AssistantPage />} />

@@ -15,7 +15,9 @@
     "preview": "vite preview",
     "mobile:sync": "npm run build && npx cap sync android",
     "mobile:open": "npx cap open android",
-    "mobile:apk": "npm run mobile:sync && npx cap build android"
+    "mobile:apk": "npm run mobile:sync && npx cap build android",
+    "test": "esbuild tests/forms.test.ts --bundle --platform=node --outfile=node_modules/.tmp/forms.test.cjs --log-level=warning && node node_modules/.tmp/forms.test.cjs && esbuild tests/agent.test.ts --bundle --platform=node --outfile=node_modules/.tmp/agent.test.cjs --log-level=error && node node_modules/.tmp/agent.test.cjs",
+    "eval": "node scripts/eval-agent.mjs"
   },
   "dependencies": {
     "@capacitor-community/speech-recognition": "^7.0.1",
@@ -23,7 +25,10 @@
     "@capacitor/android": "^8.6.3",
     "@capacitor/cli": "^8.6.3",
     "@capacitor/core": "^8.6.3",
+    "@capacitor/filesystem": "^8.1.6",
+    "@capacitor/share": "^8.0.3",
     "@tailwindcss/vite": "^4.3.5",
+    "jspdf": "^4.2.1",
     "lucide-react": "^1.83.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -37,6 +42,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "esbuild": "^0.28.2",
     "oxlint": "^1.94.0",
     "typescript": "~7.0.2",
     "vite": "^8.4.0",

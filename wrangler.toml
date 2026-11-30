@@ -15,3 +15,11 @@ binding = "AI"
 binding = "DB"
 database_name = "formeaseai"
 database_id = "69505cda-0626-45c9-a355-e682c4e94c77"
+
+# Optional: Workers AI models to try, in order (cheapest good multilingual model first).
+# [vars]
+# AI_MODELS = "@cf/google/gemma-4-26b-a4b-it,@cf/meta/llama-4-scout-17b-16e-instruct,@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+#
+# Optional free keys for better Telugu/Hindi (never commit them; they are stored as secrets):
+#   npx wrangler secret put GEMINI_API_KEY   (free at https://aistudio.google.com/apikey)
+#   npx wrangler secret put GROQ_API_KEY     (free at https://console.groq.com/keys)

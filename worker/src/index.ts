@@ -1,7 +1,8 @@
 import type { Env, UserRecord } from './types'
 import { fail, handleErrors, json, readJson, sessionCookie } from './http'
 import { createSession, currentUser, guestUser, hashPassword, publicUser, sessionHeader, verifyPassword } from './auth'
-import { chatJson, transcribeAudio } from './ai'
+import { chat, chatJsonMessages, providerStatus, transcribeAudio, type ChatMessage } from './ai'
+import { detectFormRequest } from './templates'
 import { listRecords } from './db'
 import { base64ToBytes, normalizeLanguage } from './util'
 import { handleFormsApi } from './forms'
@@ -63,6 +64,7 @@ const DOMAIN_TOKENS = new Set([
   'scholarship', 'nsp', 'bank', 'kyc', 'gst', 'pan', 'voter', 'form', 'fee', 'fees', 'charges',
   'पासपोर्ट', 'आधार', 'छात्रवृत्ति', 'बैंक', 'जीएसटी', 'ड्राइविंग', 'లర్నర్', 'పాస్', 'స్కాలర్', 'ఆధార్',
 ])
+
 
 const OFFICIAL_SOURCES: OfficialDocument[] = [
   {
@@ -459,7 +461,18 @@ function tokens(value: string): string[] {
   return (value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((token) => token.length > 1)
 }
 
-function retrieveSources(message: string): OfficialDocument[] {
+function inferApplication(message: string): string | undefined {
+  const value = message.toLowerCase()
+  if (/aadhaar|uidai|ఆధార|आधार/.test(value)) return 'aadhaar-card'
+  if (/passport|పాస్\u200cపోర్ట్|పాస్పోర్ట్|पासपोर्ट/.test(value)) return 'passport'
+  if (/learner|driving|licen[cs]e|sarathi|rto|లర్నర్|డ్రైవింగ్|ड्राइविंग/.test(value)) return 'learning-driving-licence'
+  if (/scholarship|nsp|స్కాలర్|छात्रवृत्ति/.test(value)) return 'scholarship'
+  if (/bank|kyc|బ్యాంక్|बैंक/.test(value)) return 'bank-account'
+  if (/gst|జీఎస్టీ|जीएसटी/.test(value)) return 'gst-registration'
+  return undefined
+}
+
+function retrieveSources(message: string, preferredApplication?: string): OfficialDocument[] {
   const lowered = message.toLowerCase()
   const queryTokens = new Set(tokens(message))
   const meaningful = [...queryTokens].filter((token) => !STOPWORDS.has(token))
@@ -467,24 +480,45 @@ function retrieveSources(message: string): OfficialDocument[] {
   const hasDirectKeyword = OFFICIAL_SOURCES.some((source) =>
     source.keywords.some((keyword) => lowered.includes(keyword.toLowerCase())),
   )
+  if (preferredApplication) {
+    const preferred = OFFICIAL_SOURCES.filter((source) => source.application_ids.includes(preferredApplication))
+      .map((source) => {
+        const keywordHits = source.keywords.filter((keyword) => lowered.includes(keyword.toLowerCase())).length
+        const keywordTokens = new Set(source.keywords.flatMap(tokens))
+        const overlap = [...queryTokens].filter((token) => keywordTokens.has(token)).length
+        return { source, score: keywordHits * 3 + overlap * 2 }
+      })
+      .sort((left, right) => right.score - left.score)
+    if (preferred.length) return preferred.slice(0, 3).map((item) => item.source)
+  }
   if (!hasDomainToken && !hasDirectKeyword) return []
   const scored = OFFICIAL_SOURCES.map((source) => {
     const keywordHits = source.keywords.filter((keyword) => lowered.includes(keyword.toLowerCase())).length
     const keywordTokens = new Set(source.keywords.flatMap(tokens))
     const sourceTokens = new Set(tokens(source.excerpt))
+    const applicationTokens = new Set(source.application_ids.flatMap(tokens))
     let overlap = 0
     let domainHits = 0
+    let applicationHits = 0
     let strongOverlap = 0
     let textOverlap = 0
     for (const token of meaningful) {
       if (keywordTokens.has(token)) overlap += 1
       if (DOMAIN_TOKENS.has(token) && keywordTokens.has(token)) domainHits += 1
+      if (applicationTokens.has(token)) applicationHits += 1
       if (token.length > 2 && keywordTokens.has(token)) strongOverlap += 1
       if (sourceTokens.has(token)) textOverlap += 1
     }
-    return { source, keywordHits, domainHits, strongOverlap, score: keywordHits * 3 + overlap + textOverlap * 0.5 }
+    return {
+      source,
+      keywordHits,
+      domainHits,
+      applicationHits,
+      strongOverlap,
+      score: applicationHits * 8 + domainHits * 4 + keywordHits * 3 + overlap + textOverlap * 0.5,
+    }
   })
-    .filter((item) => item.score > 0 && (item.keywordHits > 0 || item.domainHits > 0 || item.strongOverlap >= 2))
+    .filter((item) => item.score > 0 && (item.keywordHits > 0 || item.domainHits > 0 || item.applicationHits > 0 || item.strongOverlap >= 2))
     .sort((left, right) => right.score - left.score)
   return scored.slice(0, 3).map((item) => item.source)
 }
@@ -585,6 +619,540 @@ function directAssistantReply(intro: string, language: Language, emotion = 'neut
   }
 }
 
+function officialFactReply(intro: string, language: Language, source?: AssistantSource): AssistantReply {
+  const reply = directAssistantReply(intro, language)
+  return source
+    ? {
+        ...reply,
+        sections: [{ title: 'Verified source', items: [source.excerpt] }],
+        suggested: [`Check the official ${source.title} page`],
+        engine: 'official-fact',
+        sourceCount: 1,
+        sources: [source],
+        model: 'official-fact',
+      }
+    : reply
+}
+
+const PERSONAL_QUESTION = /\bmy (name|number|address|dob|details)\b|\b(password|otp|account number|mobile number|phone number|email address|aadhaar number|pan number|date of birth|home address)\b|నా పేరు|నా గురించి|నా వివరాలు|मेरा नाम|मेरे बारे में|मेरी जानकारी/i
+
+function isPriceQuestion(message: string): boolean {
+  return /\b(price|prices|cost|how much|rate|cheap|expensive)\b|ధర|రేటు|ఖర్చు|कीमत|कितनी|कितना|कितने|शुल्क/i.test(message)
+}
+
+function shouldUseLiveWeb(message: string): boolean {
+  const value = message.toLowerCase().trim()
+  if (PERSONAL_QUESTION.test(value)) return false
+  if (EMAIL_RE.test(value) || PHONE_RE.test(value)) return false
+  if (/^(hi|hey|hello|thanks|thank you|ok|okay)[.!?\s]*$/i.test(value)) return false
+  return value.length >= 3
+}
+
+function decodeHtml(value: string): string {
+  return value
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;|&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&#(\d+);/g, (_match, code) => String.fromCharCode(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_match, code) => String.fromCharCode(parseInt(code, 16)))
+}
+
+function cleanWebText(value: string): string {
+  return text(value)
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\*\*|__|`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function stripHtml(value: string): string {
+  return cleanWebText(
+    decodeHtml(value)
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<\/(p|div|li|tr|h[1-6]|section|article)>/gi, '\n')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, ' '),
+  )
+}
+
+function cleanSearchUrl(value: string): string {
+  try {
+    const url = new URL(value)
+    const target = url.searchParams.get('uddg')
+    if (target) return decodeURIComponent(target)
+  } catch {
+    return value
+  }
+  return value
+}
+
+type WebResult = { title: string; url: string; excerpt: string }
+
+function parseJinaSearchResults(content: string): WebResult[] {
+  const lines = content.split('\n')
+  const results: WebResult[] = []
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = lines[index].match(/^## \[(.+?)\]\((.+?)\)\s*$/)
+    if (!match) continue
+    const url = cleanSearchUrl(match[2]!)
+    if (/duckduckgo\.com\/y\.js|ad_domain=/i.test(url)) continue
+    const parts: string[] = []
+    for (let cursor = index + 1; cursor < Math.min(index + 10, lines.length); cursor += 1) {
+      if (/^## \[/.test(lines[cursor]!)) break
+      const cleaned = cleanWebText(lines[cursor]!)
+      if (!cleaned || /^https?:\/\//i.test(cleaned) || /^Ad Viewing ads/i.test(cleaned)) continue
+      parts.push(cleaned)
+      if (parts.join(' ').length > 260) break
+    }
+    const excerpt = parts.join(' ').slice(0, 260)
+    if (excerpt) results.push({ title: cleanWebText(match[1]!), url, excerpt })
+  }
+  return results.slice(0, 5)
+}
+
+function parseDuckDuckGoHtml(content: string): WebResult[] {
+  const titles = [...content.matchAll(/<a[^>]+class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)]
+  const snippets = [...content.matchAll(/<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/gi)]
+  const results: WebResult[] = []
+  for (let index = 0; index < Math.min(titles.length, snippets.length); index += 1) {
+    const url = cleanSearchUrl(decodeHtml(titles[index]![1]!))
+    if (/duckduckgo\.com\/y\.js|ad_domain=/i.test(url)) continue
+    const title = stripHtml(titles[index]![2]!)
+    const excerpt = stripHtml(snippets[index]![1]!).slice(0, 260)
+    if (title && excerpt) results.push({ title, url, excerpt })
+  }
+  return results.slice(0, 5)
+}
+
+function cleanBingUrl(value: string): string {
+  const decoded = decodeHtml(value)
+  try {
+    const url = new URL(decoded)
+    const encoded = url.searchParams.get('u')
+    if (encoded?.startsWith('a1')) return atob(encoded.slice(2).replace(/-/g, '+').replace(/_/g, '/'))
+    return decoded
+  } catch {
+    return decoded
+  }
+}
+
+function parseBingHtml(content: string): WebResult[] {
+  const blocks = content.match(/<li class="b_algo"[\s\S]*?<\/li>/gi) ?? []
+  const results: WebResult[] = []
+  for (const block of blocks) {
+    const titleMatch = block.match(/<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i)
+    if (!titleMatch) continue
+    const snippetMatch = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i)
+    const title = stripHtml(titleMatch[2]!)
+    const excerpt = snippetMatch ? stripHtml(snippetMatch[1]!).slice(0, 260) : ''
+    if (!title || !excerpt) continue
+    results.push({ title, url: cleanBingUrl(titleMatch[1]!), excerpt })
+  }
+  return results.slice(0, 5)
+}
+
+function parseBingRss(content: string): WebResult[] {
+  const items = content.match(/<item>[\s\S]*?<\/item>/gi) ?? []
+  return items
+    .map((item) => ({
+      title: stripHtml(item.match(/<title>([\s\S]*?)<\/title>/i)?.[1] ?? ''),
+      url: decodeHtml(item.match(/<link>([\s\S]*?)<\/link>/i)?.[1] ?? '').trim(),
+      excerpt: stripHtml(item.match(/<description>([\s\S]*?)<\/description>/i)?.[1] ?? '').slice(0, 260),
+    }))
+    .filter((result) => result.title && result.url && result.excerpt)
+    .slice(0, 5)
+}
+
+function buildSearchQuery(message: string, wantsPrice: boolean): string {
+  if (!wantsPrice) return message
+  const subject = message
+    .replace(/^(what is|what's|how much is|the)\s+/i, '')
+    .replace(/\b(price|prices|cost|rate|of|for|ka|ki)\b/gi, ' ')
+    .replace(/(\d)(pro|max|mini|ultra)/gi, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return subject ? `"${subject}" price` : message
+}
+
+function hasQueryToken(haystack: string, token: string): boolean {
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`\\b${escaped}\\b`, 'i').test(haystack)
+}
+
+function scoreWebResult(result: WebResult, queryTokens: string[], wantsPrice: boolean): number {
+  const haystack = `${result.title} ${result.excerpt}`.toLowerCase()
+  const subjectTokens = queryTokens.filter((token) => !/price|cost|rate|how|much|ధర|खर्च|शुल्क|कितने/.test(token))
+  if (wantsPrice && subjectTokens.length && !subjectTokens.some((token) => hasQueryToken(haystack, token))) return 0
+  let score = queryTokens.reduce((total, token) => total + (token.length > 2 && hasQueryToken(haystack, token) ? (token.length >= 4 ? 2 : 1) : 0), 0)
+  if (wantsPrice && /price|cost|rs\b|₹|\$/.test(haystack)) score += 3
+  return score
+}
+
+async function fetchWebPageLines(url: string, queryTokens: string[], wantsPrice: boolean): Promise<string[]> {
+  const subjectTokens = queryTokens.filter((token) => !/price|cost|rate|how|much|ధర|खर्च|शुल्क|कितने/.test(token))
+  try {
+    const response = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36' },
+      signal: AbortSignal.timeout(12000),
+    })
+    if (!response.ok) return []
+    const content = await response.text()
+    const rendered = stripHtml(content)
+    const lines = rendered.split('\n').map((line) => cleanWebText(line))
+    const flat = cleanWebText(lines.join(' '))
+    const contexts: string[] = []
+    if (wantsPrice) {
+      const priceMatches = [...flat.matchAll(/(?:[$₹]\s?\d[\d,]*|\brs\.?\s?\d[\d,]*)/gi)]
+      for (const match of priceMatches.slice(0, 12)) {
+        const start = Math.max(0, (match.index ?? 0) - 90)
+        const end = Math.min(flat.length, (match.index ?? 0) + match[0].length + 90)
+        const context = cleanWebText(flat.slice(start, end))
+        if (context.length >= 30 && context.length <= 360) contexts.push(context)
+      }
+    }
+    return [...contexts, ...lines]
+      .filter((line) => line.length >= 35 && line.length <= 360 && !/cookie|privacy policy|advertisement|sign up|log in/i.test(line))
+      .map((line) => ({
+        line,
+        score: queryTokens.filter((token) => token.length > 2 && hasQueryToken(line, token)).length
+          + (wantsPrice && /[$₹]\s?\d|\brs\.?\s?\d|price|cost/i.test(line) ? 6 : 0),
+      }))
+      .filter((item) => item.score > 1 && (!wantsPrice
+        || !subjectTokens.length
+        || subjectTokens.every((token) => hasQueryToken(item.line, token))))
+      .sort((left, right) => right.score - left.score)
+      .slice(0, 2)
+      .map((item) => (item.line.length > 240 ? `${item.line.slice(0, 237).trim()}…` : item.line))
+  } catch {
+    return []
+  }
+}
+
+function productBuyUrl(sourceUrl: string, message: string): string | null {
+  try {
+    const url = new URL(sourceUrl)
+    if (!/apple\.com$/i.test(url.hostname.replace(/^www\./, ''))) return null
+    const slug = message
+      .toLowerCase()
+      .replace(/\b(price|prices|cost|rate|of|for|how|much|is|the|buy|in|india)\b/g, ' ')
+      .replace(/[^a-z0-9\s-]/g, ' ')
+      .trim()
+      .replace(/\s+/g, '-')
+    if (!slug.startsWith('iphone-')) return null
+    const region = url.pathname.match(/^\/[a-z]{2}(?=\/)/i)?.[0] ?? ''
+    return `${url.protocol}//${url.host}${region}/shop/buy-iphone/${slug}`
+  } catch {
+    return null
+  }
+}
+
+type ProductPrice = { price: string; evidence: string; url: string }
+const productPriceCache = new Map<string, ProductPrice>()
+const PRICE_CACHE_TTL_MS = 12 * 60 * 60 * 1000
+
+async function readProductPriceCache(env: Env, key: string): Promise<ProductPrice | null> {
+  const memory = productPriceCache.get(key)
+  if (memory) return memory
+  try {
+    const row = await env.DB
+      .prepare('SELECT payload FROM web_fact_cache WHERE key = ? AND updated_at > ?')
+      .bind(`product-price:${key}`, Date.now() - PRICE_CACHE_TTL_MS)
+      .first<{ payload: string }>()
+    if (!row?.payload) return null
+    const parsed = JSON.parse(row.payload) as ProductPrice
+    if (!parsed.price || !parsed.url || !parsed.evidence) return null
+    productPriceCache.set(key, parsed)
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+async function writeProductPriceCache(env: Env, key: string, result: ProductPrice): Promise<void> {
+  productPriceCache.set(key, result)
+  try {
+    await env.DB
+      .prepare('INSERT OR REPLACE INTO web_fact_cache (key, payload, updated_at) VALUES (?, ?, ?)')
+      .bind(`product-price:${key}`, JSON.stringify(result), Date.now())
+      .run()
+  } catch {
+  }
+}
+
+async function fetchProductPrice(subject: string, env: Env): Promise<ProductPrice | null> {
+  const normalized = subject.toLowerCase().replace(/\s+/g, ' ').trim()
+  if (!/^(iphone|ipad|macbook|mac\b|apple watch)/.test(normalized)) return null
+  const slug = normalized.replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g, '-')
+  if (!slug) return null
+  const cached = await readProductPriceCache(env, slug)
+  if (cached) return cached
+  const url = `https://prices.appleinsider.com/${slug}`
+  try {
+    let priceContent = ''
+    for (const readerUrl of [
+      `https://r.jina.ai/http://prices.appleinsider.com/${slug}`,
+      `https://r.jina.ai/${url}`,
+      `https://r.jina.ai/${url}?source=formeaseai`,
+    ]) {
+      const response = await fetch(readerUrl, { signal: AbortSignal.timeout(12000) })
+      if (!response.ok) continue
+      priceContent = await response.text()
+      if (priceContent) break
+    }
+    if (!priceContent) return null
+    const lines = priceContent.split('\n').map((line) => cleanWebText(line))
+    const priceLine = lines.find((line) => /(prices start at|starts at|starting at|from\s*[$₹])/i.test(line) && /[$₹]\s?\d/.test(line))
+      ?? lines.find((line) => /[$₹]\s?\d[\d,]*/.test(line))
+    if (!priceLine) return null
+    const price = priceLine.match(/[$₹]\s?\d{1,3}(?:,\d{3})*(?:\.\d+)?/)?.[0]
+    if (!price) return null
+    const result = { price, evidence: priceLine.length > 240 ? `${priceLine.slice(0, 237).trim()}…` : priceLine, url }
+    await writeProductPriceCache(env, slug, result)
+    return result
+  } catch {
+    return null
+  }
+}
+
+async function liveWebReply(message: string, language: Language, env: Env): Promise<AssistantReply | null> {
+  if (!shouldUseLiveWeb(message)) return null
+  const say = (english: string, telugu: string, hindi: string) =>
+    language === 'Telugu' ? telugu : language === 'Hindi' ? hindi : english
+  const feeling = detectEmotion(message, [])
+  const wantsPrice = isPriceQuestion(message)
+  const normalizedMessage = message.replace(/(\d)(pro|max|mini|ultra)/gi, '$1 $2')
+  const subjectPhrase = normalizedMessage
+    .replace(/^(what is|what are|how much does|how much is|how much|what does|does|do|is|are)\s+/i, '')
+    .replace(/\b(price|prices|cost|rate|of|for|how|much|does|is|the|ka|ki)\b|ధర|ఎంత|రేటు|ఖర్చు|कीमत|कितनी|कितना|कितने|शुल्क|की|के|का|है/gi, ' ')
+    .replace(/[.?!]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+  const displaySubject = subjectPhrase.replace(/\biphone\b/i, 'iPhone').replace(/\bpro\b/i, 'Pro')
+  const queryTokens = tokens(normalizedMessage).filter((token) => !STOPWORDS.has(token) && token.length >= 2)
+  if (wantsPrice && subjectPhrase) {
+    const productPrice = await fetchProductPrice(subjectPhrase, env)
+    if (productPrice) {
+      const empathy = feeling.emotion === 'frustrated'
+        ? say('Sorry about that — here is the direct answer. ', 'క్షమించండి — నేరుగా సమాధానం ఇక్కడ ఉంది. ', 'माफ़ कीजिए — सीधा उत्तर यह है। ')
+        : ''
+      return {
+        intro: `${empathy}${say(`The ${displaySubject} starts at ${productPrice.price}.`, `${displaySubject} ధర ${productPrice.price} నుంచి మొదలవుతుంది.`, `${displaySubject} की कीमत ${productPrice.price} से शुरू होती है.`)}`,
+        sections: [{ title: say('Live price', 'లైవ్ ధర', 'लाइव कीमत'), items: [productPrice.evidence] }],
+        note: say('Prices change by seller, storage and region; check the linked page before buying.', 'ధరలు విక్రేత, స్టోరేజ్ మరియు ప్రాంతానుబట్టి మారతాయి; కొనుగోలు చేసే ముందు లింక్ చేసిన పేజీ చూడండి.', 'कीमतें विक्रेता, स्टोरेज और क्षेत्र के अनुसार बदलती हैं; खरीदने से पहले दिए गए पेज पर जाँच लें।'),
+        suggested: [say('Ask me about another product.', 'మరో ఉత్పత్తి గురించి అడగండి.', 'किसी दूसरे उत्पाद के बारे में पूछें।')],
+        engine: 'live-web',
+        sourceCount: 1,
+        sources: [{ title: `${displaySubject} price guide`, url: productPrice.url, last_checked: '', excerpt: productPrice.evidence }],
+        refusal_receipt: null,
+        language,
+        model: 'jina-price-free',
+        ...feeling,
+      }
+    }
+  }
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+    'Accept-Language': 'en-US,en;q=0.9',
+  }
+  const searchQuery = buildSearchQuery(message, wantsPrice)
+  const url = new URL('https://www.bing.com/search')
+  url.searchParams.set('q', searchQuery)
+  url.searchParams.set('format', 'rss')
+  url.searchParams.set('mkt', 'en-IN')
+  url.searchParams.set('setlang', 'en')
+  try {
+    const response = await fetch(url.toString(), { headers, signal: AbortSignal.timeout(12000) })
+    if (!response.ok) return null
+    const content = await response.text()
+    const rank = (items: WebResult[]) => items
+      .map((result) => ({ result, score: scoreWebResult(result, queryTokens, wantsPrice) }))
+      .sort((left, right) => right.score - left.score)
+    let results = parseBingRss(content)
+    let scored = rank(results)
+    if ((scored[0]?.score ?? 0) < 1) {
+      const altUrl = new URL('https://www.bing.com/search')
+      altUrl.searchParams.set('q', normalizedMessage)
+      altUrl.searchParams.set('format', 'rss')
+      altUrl.searchParams.set('mkt', 'en-IN')
+      altUrl.searchParams.set('setlang', 'en')
+      const alt = await fetch(altUrl.toString(), { headers, signal: AbortSignal.timeout(12000) })
+      if (alt.ok) {
+        const altResults = parseBingRss(await alt.text())
+        const altScored = rank(altResults)
+        if ((altScored[0]?.score ?? 0) > (scored[0]?.score ?? 0)) {
+          results = altResults
+          scored = altScored
+        }
+      }
+    }
+    if ((scored[0]?.score ?? 0) < 1) {
+      const htmlUrl = new URL('https://www.bing.com/search')
+      htmlUrl.searchParams.set('q', searchQuery)
+      const html = await fetch(htmlUrl.toString(), { headers, signal: AbortSignal.timeout(12000) })
+      if (html.ok) {
+        const htmlResults = parseBingHtml(await html.text())
+        const htmlScored = rank(htmlResults)
+        if ((htmlScored[0]?.score ?? 0) > (scored[0]?.score ?? 0)) {
+          results = htmlResults
+          scored = htmlScored
+        }
+      }
+    }
+    if ((scored[0]?.score ?? 0) < 1) {
+      const ddgUrl = new URL('https://html.duckduckgo.com/html/')
+      ddgUrl.searchParams.set('q', searchQuery)
+      const ddg = await fetch(ddgUrl.toString(), { headers, signal: AbortSignal.timeout(12000) })
+      if (ddg.ok) {
+        const ddgResults = parseDuckDuckGoHtml(await ddg.text())
+        const ddgScored = rank(ddgResults)
+        if ((ddgScored[0]?.score ?? 0) > (scored[0]?.score ?? 0)) {
+          results = ddgResults
+          scored = ddgScored
+        }
+      }
+    }
+    if ((scored[0]?.score ?? 0) < 1) {
+      const jinaUrl = new URL('https://r.jina.ai/http://html.duckduckgo.com/html/')
+      jinaUrl.searchParams.set('q', searchQuery)
+      const jina = await fetch(jinaUrl.toString(), { signal: AbortSignal.timeout(12000) })
+      if (jina.ok) {
+        const jinaResults = parseJinaSearchResults(await jina.text())
+        const jinaScored = rank(jinaResults)
+        if ((jinaScored[0]?.score ?? 0) > (scored[0]?.score ?? 0)) {
+          results = jinaResults
+          scored = jinaScored
+        }
+      }
+    }
+    if ((scored[0]?.score ?? 0) < 1) return null
+    const ranked = scored.map((item) => item.result)
+    const primary = ranked[0]!
+    const appleResult = ranked.find((result) => {
+      try {
+        return /apple\.com$/i.test(new URL(result.url).hostname.replace(/^www\./, ''))
+      } catch {
+        return false
+      }
+    })
+    const buyUrl = wantsPrice && appleResult ? productBuyUrl(appleResult.url, normalizedMessage) : null
+    const urlsToRead = buyUrl ? [buyUrl, primary.url] : [primary.url]
+    let pageLines: string[] = []
+    for (const pageUrl of urlsToRead) {
+      pageLines = await fetchWebPageLines(pageUrl, queryTokens, wantsPrice)
+      if (pageLines.length) break
+    }
+    if (wantsPrice && subjectPhrase) {
+      pageLines = pageLines.filter((line) => line.toLowerCase().replace(/\s+/g, ' ').includes(subjectPhrase))
+    }
+    const items = (pageLines.length ? pageLines : ranked.slice(0, 3).map((result) => result.excerpt))
+      .map((item) => (item.length > 240 ? `${item.slice(0, 237).trim()}…` : item))
+    const sources = ranked.slice(0, 3).map((result) => ({
+      title: result.title,
+      url: result.url,
+      last_checked: '',
+      excerpt: result.excerpt,
+    }))
+    const empathy = feeling.emotion === 'frustrated'
+      ? say('Sorry about that — here is a direct web answer. ', 'క్షమించండి — నేరుగా వెబ్ సమాధానం ఇక్కడ ఉంది. ', 'माफ़ कीजिए — सीधा वेब उत्तर यह है। ')
+      : ''
+    return {
+      intro: `${empathy}${say('Here is what I found on the live web.', 'లైవ్ వెబ్\u200cలో నేను కనుగొన్నది ఇక్కడ ఉంది.', 'मैंने लाइव वेब पर जो पाया वह यह है।')}`,
+      sections: [{ title: say('Live web results', 'లైవ్ వెబ్ ఫలితాలు', 'लाइव वेब परिणाम'), items }],
+      note: wantsPrice ? say('Prices change by region and seller; verify on the linked page.', 'ధరలు ప్రాంతం మరియు విక్రేతనుబట్టి మారతాయి; లింక్ చేసిన పేజీలో ధృవీకరించండి.', 'कीमतें क्षेत्र और विक्रेता के अनुसार बदलती हैं; दिए गए पेज पर जाँच लें।') : '',
+      suggested: [say('Ask me a follow-up question.', 'మరో ప్రశ్న అడగండి.', 'एक और प्रश्न पूछें।')],
+      engine: 'live-web',
+      sourceCount: sources.length,
+      sources,
+      refusal_receipt: null,
+      language,
+      model: 'bing-rss-free',
+      ...feeling,
+    }
+  } catch {
+    return null
+  }
+}
+
+async function generalKnowledgeReply(message: string, language: Language): Promise<AssistantReply | null> {
+  if (!shouldUseLiveWeb(message)) return null
+  const say = (english: string, telugu: string, hindi: string) =>
+    language === 'Telugu' ? telugu : language === 'Hindi' ? hindi : english
+  const feeling = detectEmotion(message, [])
+  const host = language === 'Telugu' ? 'te.wikipedia.org' : language === 'Hindi' ? 'hi.wikipedia.org' : 'en.wikipedia.org'
+  const value = message.toLowerCase().trim()
+  const topic = message
+    .replace(/[.?!]+$/, '')
+    .replace(/^(what is|what are|who is|who are|when is|where is|why is|how does|tell me about|define|explain|meaning of)\s+/i, '')
+    .trim() || message
+  const attempts: Array<{ kind: 'titles' | 'search'; value: string }> = []
+  if (/^(what is|what are|define|explain|tell me about)\b/i.test(value)) attempts.push({ kind: 'titles', value: topic })
+  attempts.push({ kind: 'search', value: topic })
+  if (topic !== message) attempts.push({ kind: 'search', value: message })
+  type WikiPage = { title?: string; extract?: string; fullurl?: string }
+  let page: WikiPage | undefined
+  try {
+    for (const attempt of attempts) {
+      const url = new URL(`https://${host}/w/api.php`)
+      url.searchParams.set('action', 'query')
+      url.searchParams.set('prop', 'extracts|info')
+      url.searchParams.set('inprop', 'url')
+      url.searchParams.set('exintro', '1')
+      url.searchParams.set('explaintext', '1')
+      url.searchParams.set('redirects', '1')
+      url.searchParams.set('format', 'json')
+      url.searchParams.set('origin', '*')
+      if (attempt.kind === 'titles') url.searchParams.set('titles', attempt.value)
+      else {
+        url.searchParams.set('generator', 'search')
+        url.searchParams.set('gsrsearch', attempt.value)
+        url.searchParams.set('gsrlimit', '1')
+      }
+      const response = await fetch(url.toString(), {
+        headers: { 'User-Agent': 'FormEaseAI-free-assistant/1.0' },
+        signal: AbortSignal.timeout(10000),
+      })
+      if (!response.ok) continue
+      const data = await response.json() as { query?: { pages?: Record<string, WikiPage> } }
+      const candidate = Object.values(data.query?.pages ?? {})[0]
+      if (text(candidate?.extract)) {
+        page = candidate
+        break
+      }
+    }
+    const raw = text(page?.extract).replace(/\s+/g, ' ')
+    if (!raw) return null
+    const answer = raw.length > 520 ? `${raw.slice(0, 497).trim()}…` : raw
+    const title = text(page?.title) || 'Wikipedia'
+    const sourceUrl = text(page?.fullurl) || `https://${host}/wiki/${encodeURIComponent(title.replace(/\s+/g, '_'))}`
+    const empathy = feeling.emotion === 'frustrated'
+      ? say('Sorry about that — here is a direct answer. ', 'క్షమించండి — నేరుగా సమాధానం ఇక్కడ ఉంది. ', 'माफ़ कीजिए — सीधा उत्तर यह है। ')
+      : feeling.emotion === 'confused'
+        ? say('I will keep this simple. ', 'నేను దీన్ని సులభంగా చెబుతాను. ', 'मैं इसे आसान बनाकर बताऊँगा। ')
+        : ''
+    return {
+      intro: `${empathy}${say('Short answer:', 'సంక్షిప్త సమాధానం:', 'संक्षип्त उत्तर:')}`,
+      sections: [{ title, items: [answer] }],
+      note: '',
+      suggested: [say('Ask me a follow-up question.', 'మరో ప్రశ్న అడగండి.', 'एक और प्रश्न पूछें।')],
+      engine: 'general-knowledge',
+      sourceCount: 1,
+      sources: [{ title: `Wikipedia - ${title}`, url: sourceUrl, last_checked: '', excerpt: answer }],
+      refusal_receipt: null,
+      language,
+      model: 'wikipedia-free',
+      ...feeling,
+    }
+  } catch {
+    return null
+  }
+}
+
 function contextReply(
   message: string,
   language: Language,
@@ -652,18 +1220,52 @@ function contextReply(
 
 function currentFactReply(message: string, language: Language): AssistantReply | null {
   const value = message.toLowerCase().trim()
+  const cmQuestion = /\bcm\b|\bchief minister\b|ముఖ్యమంత్రి|సిఎం|సీఎం|मुख्यमंत्री|सीएम/i.test(value)
+  if (cmQuestion) {
+    const telanganaSource: AssistantSource = {
+      title: 'Telangana State Portal - Chief Minister',
+      url: 'https://www.telangana.gov.in/government/chief-minister',
+      last_checked: '2026-11-30',
+      excerpt: 'The Telangana State Portal lists Sri Anumula Revanth Reddy as the Chief Minister.',
+    }
+    const telangana = /telangana|తెలంగాణ|तेलंगाना/i.test(value)
+    if (telangana) {
+      return officialFactReply(
+        language === 'Telugu'
+          ? 'తెలంగాణ ముఖ్యమంత్రి శ్రీ ఎ. రేవంత్ రెడ్డి. ఈ వివరాలు తెలంగాణ ప్రభుత్వ అధికారిక పోర్టల్\u200cలో ఉన్నాయి.'
+          : language === 'Hindi'
+            ? 'तेलंगाना के मुख्यमंत्री श्री ए. रेवंत रेड्डी हैं। यह जानकारी तेलंगाना सरकार के आधिकारिक पोर्टल पर है।'
+            : 'The Chief Minister of Telangana is A. Revanth Reddy. This is listed on the Telangana government official portal.',
+        language,
+        telanganaSource,
+      )
+    }
+    if (/india|indian|ఇండియా|భారత|भारत/i.test(value)) {
+      return directAssistantReply(
+        language === 'Telugu'
+          ? 'భారతదేశానికి ముఖ్యమంత్రి లేరు; ప్రధాన మంత్రి ఉంటారు. ప్రస్తుత ప్రధాన మంత్రి నరేంద్ర మోదీ.'
+          : language === 'Hindi'
+            ? 'भारत के मुख्यमंत्री नहीं होते; भारत के प्रधानमंत्री होते हैं। वर्तमान प्रधानमंत्री नरेंद्र मोदी हैं।'
+            : 'India does not have a Chief Minister; it has a Prime Minister. The Prime Minister of India is Narendra Modi.',
+        language,
+      )
+    }
+    return officialFactReply(
+      language === 'Telugu'
+        ? 'ఏ రాష్ట్ర ముఖ్యమంత్రిని అడుగుతున్నారు? మీరు తెలంగాణ అడిగితే, ముఖ్యమంత్రి శ్రీ ఎ. రేవంత్ రెడ్డి.'
+        : language === 'Hindi'
+          ? 'आप किस राज्य के मुख्यमंत्री के बारे में पूछ रहे हैं? अगर तेलंगाना पूछ रहे हैं, तो मुख्यमंत्री श्री ए. रेवंत रेड्डी हैं।'
+          : "Which state's Chief Minister do you mean? If you mean Telangana, the Chief Minister is A. Revanth Reddy.",
+      language,
+      telanganaSource,
+    )
+  }
   const facts: Array<{ test: RegExp; english: string; telugu: string; hindi: string }> = [
     {
       test: /(?:who is|who's) (?:the )?(?:prime minister of india|pm of india)|(?:india|indian) (?:prime minister|pm)/,
       english: 'The Prime Minister of India is Narendra Modi.',
       telugu: 'భారత ప్రధాన మంత్రి నరేంద్ర మోదీ.',
       hindi: 'भारत के प्रधानमंत्री नरेंद्र मोदी हैं।',
-    },
-    {
-      test: /(?:who is|who's) (?:the )?(?:current )?(?:chief minister of telangana|telangana cm|cm of telangana)|(?:current )?(?:telangana cm|cm of telangana|chief minister of telangana)/,
-      english: 'The Chief Minister of Telangana is Revanth Reddy.',
-      telugu: 'తెలంగాణ ముఖ్యమంత్రి రేవంత్ రెడ్డి.',
-      hindi: 'तेलंगाना के मुख्यमंत्री रेवंत रेड्डी हैं।',
     },
     {
       test: /(?:who is|who's) (?:the )?president of india|indian president/,
@@ -685,17 +1287,112 @@ function detectEmotion(message: string, history: unknown[]): { emotion: string; 
     return record.role === 'user' && typeof record.text === 'string'
   }) as { text: string } | undefined
   const value = `${previous?.text ?? ''} ${message}`.toLowerCase()
-  if (/\b(worried|nervous|anxious|scared|afraid|mistake)\b|భయ|ఆందోళ|చింత|घबरा|डर|चिंता/.test(value)) return { emotion: 'worried', tone: 'gentle', pace: 0.85 }
-  if (/\b(frustrated|angry|annoyed|useless|again and again)\b|ఇబ్బంది|చిరక|निराश|गुस्सा|परेशान/.test(value)) return { emotion: 'frustrated', tone: 'calm', pace: 0.88 }
-  if (/\b(sad|stuck|hopeless)\b|దుఃఖ|निराश|उदास/.test(value)) return { emotion: 'sad', tone: 'gentle', pace: 0.85 }
-  if (/\b(urgent|quickly|asap|today|deadline|last date)\b|తొందర|గడువు|जल्दी|आज|अंतिम तिथि/.test(value)) return { emotion: 'urgent', tone: 'direct', pace: 1.1 }
-  if (/\b(confused|don't understand|do not understand|not clear|explain)\b|అర్థం కావ|స్పష్టంగా|समझ नहीं|स्पष्ट/.test(value)) return { emotion: 'confused', tone: 'encouraging', pace: 0.9 }
+  if (/\b(worried|nervous|anxious|scared|afraid|mistake|what if|will i miss|rejected|rejection|panic)\b|భయ|ఆందోళ|చింత|తిరస్కర|భయపడ|घबरा|डर|अस्वीकृत|चिंता/.test(value)) return { emotion: 'worried', tone: 'gentle', pace: 0.85 }
+  if (/\b(frustrated|angry|annoyed|useless|again and again|wtf|messed up|wrong answer|not working|still wrong)\b|ఇబ్బంది|చిరక|తప్పుగా|మళ్లీ|నిరాశ|गुस्सा|परेशान|गलत|बार बार/.test(value)) return { emotion: 'frustrated', tone: 'calm', pace: 0.88 }
+  if (/\b(sad|stuck|hopeless)\b|దుఃఖ|నిరాశ|उदास|असहाय/.test(value)) return { emotion: 'sad', tone: 'gentle', pace: 0.85 }
+  if (/\b(urgent|quickly|asap|today|deadline|last date|running out of time|immediately)\b|తొందర|గడువు|చివరి తేదీ|जल्दी|आज|अंतिम तिथि|तुरंत/.test(value)) return { emotion: 'urgent', tone: 'direct', pace: 1.1 }
+  if (/\b(confused|don't understand|do not understand|not clear|not understanding|explain|what do you mean|clarify)\b|అర్థం కావ|స్పష్టంగా|ఏమిటి|समझ नहीं|स्पष्ट|समझाना/.test(value)) return { emotion: 'confused', tone: 'encouraging', pace: 0.9 }
   if (/\b(thanks|thank you|great|happy|good)\b|ధన్యవాదాలు|संतोष|धन्यवाद/.test(value)) return { emotion: 'happy', tone: 'warm', pace: 1 }
   return { emotion: 'neutral', tone: 'warm', pace: 1 }
 }
 
+function focusedAnswers(sources: OfficialDocument[], intent: 'fees' | 'docs' | 'process' | 'correction' | 'review' | 'deadline' | 'general'): string[] {
+  const patterns: Record<typeof intent, RegExp> = {
+    fees: /\b(fee|fees|cost|charge|charges|price|rs\b|rebate|non-refundable)\b|ఫీజు|धर|शुल्क/i,
+    docs: /\b(document|documents|proof|proofs|papers|checklist|original|copy|acceptable|required)\b|పత్ర|రుజువు|कागजात|दस्तावेज़|प्रमाण/i,
+    process: /\b(apply|apply\s+online|online\s+registration|filling|scheduling|appointment|visit|book|steps?)\b|ఎలా|దరఖాస్తు|कैसे|आवेदन|प्रक्रिया/i,
+    correction: /\b(correct|correction|change|update|edit|fix|valid|verifiable)\b|మార్చు|सुधार|बदलाव/i,
+    review: /\b(review|check|verify|confirm|original|before submit)\b|సమీక్ష|तनिखी|जाँच|समीक्षा/i,
+    deadline: /\b(appointment|schedule|scheduling|deadline|timing|acknowledgement|slip|jurisdictional)\b|గడువు|अंतिम तिथि|तारीख/i,
+    general: /./,
+  }
+  const sentences = sources
+    .flatMap((source) => source.excerpt.split(/(?:\.|;)\s+/))
+    .map((sentence) => sentence.trim())
+    .filter(Boolean)
+  const matched = sentences.filter((sentence) => patterns[intent].test(sentence))
+  const selected = (matched.length ? matched : sentences).slice(0, 2)
+  return selected.map((sentence) => (sentence.length > 190 ? `${sentence.slice(0, 187).trim()}…` : sentence))
+}
+
+function cacheHash(value: string): string {
+  let hash = 0
+  for (let index = 0; index < value.length; index += 1) hash = ((hash << 5) - hash + value.charCodeAt(index)) | 0
+  return `${Math.abs(hash).toString(36)}-${value.length.toString(36)}`
+}
+
+async function readCachedText(env: Env, key: string, ttlMs: number): Promise<string | null> {
+  try {
+    const row = await env.DB
+      .prepare('SELECT payload FROM web_fact_cache WHERE key = ? AND updated_at > ?')
+      .bind(key, Date.now() - ttlMs)
+      .first<{ payload: string }>()
+    return row?.payload || null
+  } catch {
+    return null
+  }
+}
+
+async function writeCachedText(env: Env, key: string, payload: string, ttlMs: number): Promise<void> {
+  try {
+    await env.DB
+      .prepare('INSERT OR REPLACE INTO web_fact_cache (key, payload, updated_at) VALUES (?, ?, ?)')
+      .bind(key, payload, Date.now() + ttlMs)
+      .run()
+  } catch {
+  }
+}
+
+async function freeLlmReply(question: string, language: Language, sources: AssistantSource[], env: Env): Promise<AssistantReply | null> {
+  if (!shouldUseLiveWeb(question)) return null
+  const say = (english: string, telugu: string, hindi: string) =>
+    language === 'Telugu' ? telugu : language === 'Hindi' ? hindi : english
+  const feeling = detectEmotion(question, [])
+  const cacheKey = `llm:${language}:${cacheHash(question)}`
+  const build = (answer: string, model: string): AssistantReply => ({
+    intro: `${feeling.emotion === 'frustrated' ? say('Sorry about that — here is the direct answer. ', 'క్షమించండి — నేరుగా సమాధానం ఇక్కడ ఉంది. ', 'माफ़ कीजिए — सीधा उत्तर यह है। ') : ''}${say('Short answer:', 'సంక్షిప్త సమాధానం:', 'संक्षिप्त उत्तर:')}`,
+    sections: [{ title: say('Answer', 'సమాధానం', 'उत्तर'), items: [answer] }],
+    note: sources.length ? say('I used the official sources linked below where they apply.', 'వీలైన చోట క్రింది అధికారిక వనరులను ఉపయోగించాను.', 'जहाँ लागू हो, मैंने नीचे दिए आधिकारिक स्रोतों का उपयोग किया है।') : '',
+    suggested: [say('Ask me a follow-up question.', 'మరో ప్రశ్న అడగండి.', 'एक और प्रश्न पूछें।')],
+    engine: 'free-llm',
+    sourceCount: sources.length,
+    sources: sources.slice(0, 3),
+    refusal_receipt: null,
+    language,
+    model,
+    ...feeling,
+  })
+  const cachedRaw = await readCachedText(env, cacheKey, 24 * 60 * 60 * 1000)
+  if (cachedRaw) {
+    try {
+      const cached = JSON.parse(cachedRaw) as { answer?: unknown; model?: unknown }
+      const cachedAnswer = text(cached.answer)
+      if (cachedAnswer) return build(cachedAnswer, text(cached.model) || 'free-llm-cached')
+    } catch {
+    }
+  }
+  const languageName = language === 'Telugu' ? 'Telugu' : language === 'Hindi' ? 'Hindi' : 'English'
+  const context = sources.slice(0, 3).map((source) => `${source.title}: ${source.excerpt}`).join('\n')
+  const system = `You are FormEase AI, a warm and concise assistant. Answer the user's exact question directly in ${languageName}. Use the official context when it is relevant and never contradict it. If you are unsure or the question depends on time, place, price or personal data, say so plainly. Do not invent fees, deadlines, links or personal details. Do not use markdown, headings or bullet points. Keep the answer under 120 words.`
+  const userContent = context ? `Question: ${question}\n\nOfficial context:\n${context}` : question
+  try {
+    // Same zero-budget provider chain as the voice agent (Gemini/Groq if configured, then Workers AI).
+    // User questions are never sent to unknown third-party "free" endpoints.
+    const result = await chat(env, [{ role: 'system', content: system }, { role: 'user', content: userContent }], { maxTokens: 400, temperature: 0.3 })
+    const raw = result.text.replace(/\s+/g, ' ').trim()
+    if (raw) {
+      const answer = raw.length > 900 ? `${raw.slice(0, 877).trim()}…` : raw
+      await writeCachedText(env, cacheKey, JSON.stringify({ answer, model: result.model }), 24 * 60 * 60 * 1000)
+      return build(answer, result.model)
+    }
+  } catch {
+  }
+  return null
+}
+
 function deterministicAssistantReply(
   message: string,
+  contextMessage: string,
   language: Language,
   sources: OfficialDocument[],
   facts: Array<{ key: string; value: string }>,
@@ -705,65 +1402,152 @@ function deterministicAssistantReply(
     language === 'Telugu' ? telugu : language === 'Hindi' ? hindi : english
   const clip = (entry: string, max = 90) => (entry.length > max ? `${entry.slice(0, max).trim()}…` : entry)
   const feeling = detectEmotion(message, history)
+  const value = message.toLowerCase().trim()
+  const contextValue = contextMessage.toLowerCase().trim()
   const lastUser = [...history].reverse().find((item) => {
     if (!item || typeof item !== 'object') return false
     const record = item as { role?: unknown; text?: unknown }
     return record.role === 'user' && typeof record.text === 'string' && Boolean(record.text.trim())
   }) as { text: string } | undefined
-  const followUp = /^(tell me more|continue|go on|what next|next|ok|okay|and)$/.test(message.trim().toLowerCase())
+  const followUp = /^(tell me more|continue|go on|what next|next|ok|okay|and|then)$/.test(value)
   const empathy =
     feeling.emotion === 'worried'
-      ? say('Do not worry, ', 'చింతించకండి, ', 'चिंता मत कीजिए, ')
+      ? say('Do not worry — ', 'చింతించకండి — ', 'चिंता मत कीजिए — ')
       : feeling.emotion === 'frustrated'
-        ? say('Sorry about that. ', 'క్షమించండి. ', 'माफ़ कीजिए। ')
+        ? say('Sorry about that — I will be direct. ', 'క్షమించండి — నేను సంక్షిప్తంగా చెబుతాను. ', 'माफ़ कीजिए — मैं सीधे बताऊँगा। ')
         : feeling.emotion === 'urgent'
-          ? say('Here is the quickest safe step. ', 'ఇదే వేగవంతమైన సురక్షితమైన చర్య. ', 'यह सबसे तेज़ सुरक्षित कदम है। ')
+          ? say('Here is the quickest safe step — ', 'ఇదే వేగవంతమైన సురక్షితమైన చర్య — ', 'यह सबसे तेज़ सुरक्षित कदम — ')
           : feeling.emotion === 'confused'
-            ? say('I will keep this simple. ', 'నేను దీన్ని సులభంగా చెబుతాను. ', 'मैं इसे आसान बनाकर बताऊँगा। ')
+            ? say('I will keep this simple — ', 'నేను దీన్ని సులభంగా చెబుతాను — ', 'मैं इसे आसान बनाकर बताऊँगा — ')
             : feeling.emotion === 'sad'
-              ? say('I am sorry this is difficult. ', 'ఇది కష్టమని నాకు తెలుసు. ', 'मुझे पता है यह मुश्किल है। ')
+              ? say('I am sorry this is difficult — ', 'ఇది కష్టమని నాకు తెలుసు — ', 'मुझे पता है यह मुश्किल है — ')
               : ''
   const context = followUp && lastUser
     ? say(`Continuing from "${clip(lastUser.text)}", `, `మీ మునుపటి ప్రశ్న "${clip(lastUser.text)}" కొనసాగిస్తూ, `, `"${clip(lastUser.text)}" को जारी रखते हुए, `)
     : ''
-  const knownContext = facts.length
+  const asksAboutSavedInfo = /my (?:name|details|phone|mobile|email|address|dob|date of birth|pan|aadhaar)|what do you know about me|do you (?:know|remember) me|what have i told you|saved facts|remember my|నా పేరు|నా గురించి|నా వివరాలు|मेरा नाम|मेरे बारे में|मेरी जानकारी|याद रख/.test(value)
+  const knownContext = asksAboutSavedInfo && facts.length
     ? say(`I will also remember the details you shared: ${clip(facts.slice(0, 3).map(({ value }) => value).join(', '))}. `, `మీరు పంచుకున్న వివరాలను నేను గుర్తుంచుకుంటాను: ${clip(facts.slice(0, 3).map(({ value }) => value).join(', '))}. `, `मैं आपकी साझा की हुई जानकारी याद रखूँगा: ${clip(facts.slice(0, 3).map(({ value }) => value).join(', '))}. `)
     : ''
-  const intro = sources.length
-    ? `${empathy}${context}${knownContext}${say('Here is the official guidance I found.', 'నేను కనుక్కున్న అధికారిక మార్గదర్శకత ఇదే.', 'यह मुझे मिली आधिकारिक मार्गदर्शिका है।')}`
-    : `${empathy}${context}${knownContext}${say('I can guide you step by step, but I will not guess a government rule without a current official source.', 'నేను ఒక్కొక్కటిగా మార్గనిర్దేశం చేయగలను, కానీ అధికారిక మూలం లేకుండా ప్రభుత్వ నియమాన్ని ఊహించను.', 'मैं चरण दर चरण मदद कर सकता हूँ, लेकिन मौजूदा आधिकारिक स्रोत के बिना सरकारी नियम का अनुमान नहीं लगाऊँगा।')}`
-  const sections: AssistantSection[] = sources.length
-    ? [{ title: say('Official guidance', 'అధికారిక మార్గదర్శకత', 'आधिकारिक मार्गदर्शिका'), items: sources.slice(0, 3).map((source) => source.excerpt) }]
-    : [
-        {
-          title: say('Before you start', 'మొదలుపెట్టే ముందు', 'शुरू करने से पहले'),
-          items: [
-            say('Find the correct official portal for this application.', 'ఈ దరఖాస్తుకు సరైన అధికారిక పోర్టల్\u200cను కనుక్కోండి.', 'इस आवेदन के लिए सही आधिकारिक पोर्टल खोजें।'),
-            say('Keep identity, address, date-of-birth and contact proofs ready.', 'గుర్తింపు, చిరునామా, జన్మ తేదీ, సంప్రదింపు రుజువులు సిద్ధంగా ఉంచండి.', 'पहचान, पता, जन्म तिथि और संपर्क प्रमाण तैयार रखें।'),
-          ],
-        },
-        {
-          title: say('While filling', 'భర్తుకున్నప్పుడు', 'भरते समय'),
-          items: [
-            say('Enter names and document numbers exactly as printed.', 'పేర్లు, పత్ర సంఖ్యలను ముద్రించిన విధంగానే నమోదు చేయండి.', 'नाम और दस्तावेज़ नंबर वैसे ही दर्ज करें जैसे छपे हैं।'),
-            say('Review every answer before you submit.', 'సమర్పించే ముందు ప్రతి సమాధానాన్ని పరిశీలించండి.', 'जमा करने से पहले हर उत्तर की समीक्षा करें।'),
-          ],
-        },
-        {
-          title: say('Stay safe', 'సురక్షితంగా ఉండండి', 'सुरक्षित रहें'),
-          items: [
-            say('Never share OTPs, passwords or card PINs with the assistant.', 'OTP, పాస్\u200cవర్డ్ లేదా కార్డ్ PIN\u200cను సహాయకుడికి చెప్పకండి.', 'OTP, पासवर्ड या कार्ड PIN सहायक को न बताएँ।'),
-            say('Check current fees and deadlines on the official page.', 'ప్రస్తుత రుసుములు, గడువులను అధికారిక పేజీలో తనిఖీ చేయండి.', 'वर्तमान शुल्क और अंतिम तिथि आधिकारिक पेज पर देखें।'),
-          ],
-        },
-      ]
+  const asksFees = /\b(fee|fees|cost|price|charges?|concession|rebate)\b|ఫీజు|ధర|ఖర్చు|शुल्क|कितने|कimat/i.test(value)
+  const asksDocs = /\b(documents?|proof|papers?|checklist)\b|\b(required|needed)\b.*\b(documents?|proof|papers?)\b|పత్ర|రుజువు|कागजात|दस्तावेज़|प्रमाण/i.test(value)
+  const asksProcess = /\b(how|apply|application|process|steps?|procedure|start|book|appointment)\b|ఎలా|దరఖాస్తు|అపాయింట్\u200cమెంట్|कैसे|आवेदन|प्रक्रिया|अपॉइंटमेंट/i.test(value)
+  const asksCorrection = /\b(correct|correction|wrong|mistake|change|update|edit|fix)\b|తప్పు|మార్చు|సరిదిద్ద|गलत|सुधार|बदलाव/i.test(value)
+  const asksReview = /\b(review|check|verify|before submit|final)\b|సమీక్ష|తనిఖీ|जाँच|समीक्षा|जमा करने से पहले/i.test(value)
+  const asksDeadline = /\b(deadline|last date|timing|when|miss|appointment)\b|గడువు|अंतिम तिथि|तारीख/i.test(value)
+  const firstSource = sources[0]
+  const topicLabels: Record<string, [string, string, string]> = {
+    passport: ['passport', 'పాస్\u200cపోర్ట్', 'पासपोर्ट'],
+    'learning-driving-licence': ['learner licence', 'లర్నర్ లైసెన్స్', 'लर्नर लाइसेंस'],
+    'aadhaar-card': ['Aadhaar', 'ఆధార్', 'आधार'],
+    scholarship: ['scholarship', 'స్కాలర్\u200cషిప్', 'छात्रवृत्ति'],
+    'bank-account': ['bank account', 'బ్యాంకు ఖాతా', 'बैंक खाता'],
+    'gst-registration': ['GST registration', 'జీఎస్టీ రిజిస్ట్రేషన్', 'जीएसटी पंजीकरण'],
+  }
+  const topicEntry = firstSource ? topicLabels[firstSource.application_ids[0] ?? ''] : undefined
+  const topic = topicEntry ? topicEntry[language === 'Telugu' ? 1 : language === 'Hindi' ? 2 : 0] : ''
+  const topicPrefix = topic ? say(`for ${topic}, `, `${topic} కోసం, `, `${topic} के लिए, `) : ''
+  const prefix = `${empathy}${context}${knownContext}${topicPrefix}`
+  const intent: 'fees' | 'docs' | 'process' | 'correction' | 'review' | 'deadline' | 'general' = asksFees
+    ? 'fees'
+    : asksDocs
+      ? 'docs'
+      : asksCorrection
+        ? 'correction'
+      : asksReview
+        ? 'review'
+        : asksDeadline
+          ? 'deadline'
+          : asksProcess
+            ? 'process'
+            : 'general'
+  const topicalSources = sources.slice(0, 3)
+  const relevantSources = intent === 'fees'
+    ? topicalSources.filter((source) => /fee|charge|cost|rebate/i.test(`${source.id} ${source.title} ${source.keywords.join(' ')}`))
+    : intent === 'docs'
+      ? topicalSources.filter((source) => /document|proof|checklist|required/i.test(`${source.id} ${source.title} ${source.keywords.join(' ')}`))
+      : topicalSources
+  const answerSources = relevantSources.length ? relevantSources : topicalSources
+  const sourceItems = focusedAnswers(answerSources, intent)
+  const feeEvidence = intent !== 'fees' || /\b(fee|fees|charge|charges|cost|price|rs\b|rebate)\b|ఫీజు|शुल्क/i.test(answerSources.map((source) => source.excerpt).join(' '))
+  let intro: string
+  let sections: AssistantSection[]
+  let note: string
+  let suggested: string[]
+  if (followUp) {
+    const afterFees = /\b(fee|fees|cost|price|charges?|rebate)\b|ఫీజు|शुल्क/i.test(contextValue)
+    intro = `${empathy}${context}${knownContext}${topicPrefix}${afterFees
+      ? say('do you also need the document checklist or the application steps?', 'పత్రాల జాబితా లేదా దరఖాస్తు దశలు కూడా కావాలా?', 'क्या आपको दस्तावेज़ों की सूची या आवेदन के चरण भी चाहिए?')
+      : say('what would you like to know next?', 'తర్వాత ఏమి తెలుసుకోవాలనుకుంటున్నారు?', 'आगे आप क्या जानना चाहेंगे?')}`
+    sections = [{
+      title: say('Choose one next step', 'తదుపరి ఒక అడుగును ఎంచుకోండి', 'अगला एक कदम चुनें'),
+      items: [
+        say('Ask for documents, fees, or step-by-step application guidance.', 'పత్రాలు, రుసుములు లేదా దశల వారీ దరఖాస్తు మార్గదర్శకత కోసం అడగండి.', 'दस्तावेज़, शुल्क या चरण-दर-चरण आवेदन मार्गदर्शिका माँगें।'),
+        say('I will keep the same topic in mind.', 'నేను అదే అంశాన్ని గుర్తుంచుకుంటాను.', 'मैं उसी विषय को ध्यान में रखूँगा।'),
+      ],
+    }]
+    note = ''
+    suggested = [
+      say('What documents do I need?', 'నాకు ఏ పత్రాలు కావాలి?', 'मुझे कौन से दस्तावेज़ चाहिए?'),
+      say('What are the fees?', 'రుసుములు ఎంత?', 'शुल्क कितने हैं?'),
+      say('What are the steps?', 'దశలు ఏమిటి?', 'चरण क्या हैं?'),
+    ]
+  } else if (!sources.length) {
+    intro = `${empathy}${context}${knownContext}${say('I can help, but I need one detail first.', 'నేను సహాయం చేయగలను, కానీ ముందు ఒక వివరం కావాలి.', 'मैं मदद कर सकता हूँ, लेकिन पहले एक जानकारी चाहिए.')}`
+    sections = [{
+      title: say('Tell me the task', 'కార్యాన్ని చెప్పండి', 'कार्य बताइए'),
+      items: [
+        say('Which form, document or application do you mean?', 'మీరు ఏ ఫారమ్, పత్రం లేదా దరఖాస్తు గురించి అడుగుతున్నారు?', 'आप किस फ़ॉर्म, दस्तावेज़ या आवेदन के बारे में पूछ रहे हैं?'),
+        say('Ask in English, Telugu or Hindi; I will answer in the same language.', 'ఇంగ్లీష్, తెలుగు లేదా హిందీలో అడగండి; నేను అదే భాషలో సమాధానం ఇస్తాను.', 'अंग्रेज़ी, तेलुगु या हिंदी में पूछें; मैं उसी भाषा में उत्तर दूँगा।'),
+      ],
+    }]
+    note = say('I will guide one step at a time and will never mark anything as submitted.', 'నేను ఒక్కొక్క అడుగుగా మార్గనిర్దేశం చేస్తాను మరియు ఎప్పుడూ సమర్పించినట్టు చూపను.', 'मैं एक-एक कदम पर मार्गदर्शन करूँगा और कभी कुछ जमा नहीं करूँगा।')
+    suggested = [
+      say('I need help with a passport', 'నాకు పాస్\u200cపోర్ట్\u200cలో సహాయం కావాలి', 'मुझे पासपोर्ट में मदद चाहिए'),
+      say('What documents are needed for Aadhaar?', 'ఆధార్\u200cకు ఏ పత్రాలు కావాలి?', 'आधार के लिए कौन से दस्तावेज़ चाहिए?'),
+    ]
+  } else if (asksFees && !feeEvidence) {
+    intro = `${prefix}${say('I do not have a verified fee amount in the official sources.', 'అధికారిక వనరుల్లో ధృవీకరించిన రుసుము మొత్తం నాకు లేదు.', 'मेरे पास आधिकारिक स्रोतों में सत्यापित शुल्क राशि नहीं है।')}`
+    sections = [{ title: say('Check official charges', 'అధికారిక రుసుములను తనిఖీ చేయండి', 'आधिकारिक शुल्क जाँचें'), items: [say('Open the linked official page to confirm the current charge before paying.', 'చెల్లింపు ముందు ప్రస్తుత రుసుమును ధృవీకరించడానికి లింక్ చేసిన అధికారిక పేజీని తెరవండి.', 'भुगतान से पहले वर्तमान शुल्क की पुष्टि के लिए दिए गए आधिकारिक पेज पर जाएँ।')] }]
+    note = ''
+    suggested = sources.slice(0, 1).map((source) => `Check the official ${source.title} page`)
+  } else if (asksFees) {
+    intro = `${prefix}${say('here is the official fee information.', 'అధికారిక రుసుము వివరాలు ఇక్కడ ఉన్నాయి.', 'यहाँ आधिकारिक शुल्क की जानकारी है।')}`
+    sections = [{ title: say('Official fees', 'అధికారిక రుసుములు', 'आधिकारिक शुल्क'), items: sourceItems }]
+    note = ''
+    suggested = sources.slice(0, 1).map((source) => `Check the official ${source.title} page`)
+  } else if (asksDocs) {
+    intro = `${prefix}${say('here are the official document requirements.', 'అధికారిక పత్ర అవసరాలు ఇక్కడ ఉన్నాయి.', 'यहाँ आधिकारिक दस्तावेज़ आवश्यकताएँ हैं।')}`
+    sections = [{ title: say('Documents and proofs', 'పత్రాలు మరియు రుజువులు', 'दस्तावेज़ और प्रमाण'), items: sourceItems }]
+    note = ''
+    suggested = [say('What are the fees?', 'రుసుములు ఎంత?', 'शुल्क कितने हैं?'), say('What are the steps?', 'దశలు ఏమిటి?', 'चरण क्या हैं?')]
+  } else if (asksCorrection) {
+    intro = `${prefix}${say('here is the safe way to correct or update the entry.', 'అంశాన్ని సరిదిద్దడానికి లేదా మార్చడానికి సురక్షితమైన పద్ధతి ఇదే.', 'प्रविष्टि सुधारने या बदलने का सुरक्षित तरीका यह है।')}`
+    sections = [{ title: say('Correction guidance', 'సరిదిద్దే మార్గదర్శకత', 'सुधार मार्गदर्शिका'), items: sourceItems }]
+    note = ''
+    suggested = [say('How do I review my answers?', 'నా సమాధానాలను ఎలా పరిశీలించాలి?', 'मेरे उत्तरों की समीक्षा कैसे करूँ?')]
+  } else if (asksDeadline) {
+    intro = `${prefix}${say('here is the official timing guidance.', 'అధికారిక సమయ మార్గదర్శకత ఇక్కడ ఉంది.', 'यहाँ आधिकारिक समय मार्गदर्शिका है।')}`
+    sections = [{ title: say('Timing and appointment', 'సమయం మరియు అపాయింట్\u200cమెంట్', 'समय और अपॉइंटमेंट'), items: sourceItems }]
+    note = ''
+    suggested = [say('What documents do I need?', 'నాకు ఏ పత్రాలు కావాలి?', 'मुझे कौन से दस्तावेज़ चाहिए?')]
+  } else if (asksReview || asksProcess) {
+    intro = `${prefix}${say('here is the official step-by-step guidance.', 'అధికారిక దశల వారీ మార్గదర్శకత ఇక్కడ ఉంది.', 'यहाँ आधिकारिक चरण-दर-चरण मार्गदर्शिका है।')}`
+    sections = [{ title: say('Steps and checks', 'దశలు మరియు తనిఖీలు', 'चरण और जाँचें'), items: sourceItems }]
+    note = ''
+    suggested = [say('What documents do I need?', 'నాకు ఏ పత్రాలు కావాలి?', 'मुझे कौन से दस्तावेज़ चाहिए?')]
+  } else {
+    intro = `${prefix}${say('here is the relevant official guidance.', 'సంబంధిత అధికారిక మార్గదర్శకత ఇక్కడ ఉంది.', 'यहाँ संबंधित आधिकारिक मार्गदर्शिका है।')}`
+    sections = [{ title: say('Official guidance', 'సంబంధిత అధికారిక మార్గదర్శకత', 'संबंधित आधिकारिक मार्गदर्शिका'), items: sourceItems }]
+    note = ''
+    suggested = sources.slice(0, 1).map((source) => `Check the official ${source.title} page`)
+  }
+  intro = `${intro.charAt(0).toUpperCase()}${intro.slice(1)}`
   return {
     intro,
     sections,
-    note: say('Verify the current requirement on the official page before submitting.', 'సమర్పించే ముందు అధికారిక పేజీలో ప్రస్తుత అవసరాలను ధృవీకరించండి.', 'जमा करने से पहले आधिकारिक पेज पर मौजूदा आवश्यकताएँ जाँचें।'),
-    suggested: sources.length
-      ? sources.map((source) => `Check the official ${source.title} page`)
-      : [say('What documents do I need?', 'నాకు ఏ పత్రాలు కావాలి?', 'मुझे कौन से दस्तावेज़ चाहिए?'), say('How do I review my answers?', 'నా సమాధానాలను ఎలా పరిశీలించాలి?', 'मेरे उत्तरों की समीक्षा कैसे करूँ?')],
+    note,
+    suggested,
     engine: 'deterministic-fallback',
     sourceCount: sources.length,
     sources: sources.map(({ title, url, last_checked, excerpt }) => ({ title, url, last_checked, excerpt })),
@@ -771,6 +1555,127 @@ function deterministicAssistantReply(
     language,
     model: 'deterministic-fallback',
     ...feeling,
+  }
+}
+
+function formatZonedTime(now: Date, zone: string): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone,
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+    timeZoneName: 'shortOffset',
+  }).formatToParts(now)
+  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? ''
+  return `${part('hour')}:${part('minute')}:${part('second')} ${part('dayPeriod')} ${part('timeZoneName')}, ${part('weekday')}, ${part('month')} ${part('day')}, ${part('year')}`
+}
+
+function extractTimePlace(message: string): string {
+  return message
+    .replace(/^(what is|what's|whats|tell me|give me|show me|can you tell me|please tell me|do you know)\s+/i, '')
+    .replace(/\b(current|exact|right now|now|today)\b/gi, ' ')
+    .replace(/\b(time|date|day)\b/gi, ' ')
+    .replace(/\b(in|at|for|of|from)\b/gi, ' ')
+    .replace(/^(the|a|an)\s+/i, '')
+    .replace(/[.?!,]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+async function normalizePlaceForGeocoding(place: string, env: Env): Promise<string> {
+  const normalizedPlace = place.toLowerCase()
+  const cacheKey = `geo:${cacheHash(normalizedPlace)}`
+  const cached = await readCachedText(env, cacheKey, 7 * 24 * 60 * 60 * 1000)
+  if (cached) return cached
+  const aliases: Record<string, string> = {
+    usa: 'Washington, US',
+    'united states': 'Washington, US',
+    america: 'Washington, US',
+    uk: 'London, GB',
+    'united kingdom': 'London, GB',
+    uae: 'Abu Dhabi, AE',
+  }
+  const fallback = aliases[normalizedPlace] || place
+  if (aliases[normalizedPlace]) return fallback
+  try {
+    const result = await chat(env, [
+      { role: 'system', content: 'You normalize place names for a geocoding API. Reply with only a geocoding search string. If the input is a country, reply with its capital city and ISO alpha-2 country code as "City, CC". If it is a city or region, reply with just the place name in English. No explanation.' },
+      { role: 'user', content: place },
+    ], { maxTokens: 30, temperature: 0, timeoutMs: 8000 })
+    const answer = result.text.replace(/\s+/g, ' ').trim()
+    if (answer && answer.length <= 80) {
+      await writeCachedText(env, cacheKey, answer, 7 * 24 * 60 * 60 * 1000)
+      return answer
+    }
+  } catch {
+  }
+  return fallback
+}
+
+async function resolveTimeZone(place: string, env: Env): Promise<{ label: string; zone: string } | null> {
+  try {
+    const search = await normalizePlaceForGeocoding(place, env)
+    const geoUrl = new URL('https://geocoding-api.open-meteo.com/v1/search')
+    geoUrl.searchParams.set('name', search)
+    geoUrl.searchParams.set('count', '1')
+    geoUrl.searchParams.set('language', 'en')
+    geoUrl.searchParams.set('format', 'json')
+    const geoResponse = await fetch(geoUrl.toString(), { signal: AbortSignal.timeout(10000) })
+    if (!geoResponse.ok) return null
+    const geoData = await geoResponse.json() as {
+      results?: Array<{ name?: unknown; admin1?: unknown; country?: unknown; timezone?: unknown; latitude?: unknown; longitude?: unknown }>
+    }
+    const result = geoData.results?.[0]
+    if (!result) return null
+    const label = [text(result.name), text(result.admin1), text(result.country)].filter(Boolean).join(', ')
+    const zone = text(result.timezone)
+    if (zone) return { label: label || search, zone }
+    const latitude = Number(result.latitude)
+    const longitude = Number(result.longitude)
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null
+    const forecastUrl = new URL('https://api.open-meteo.com/v1/forecast')
+    forecastUrl.searchParams.set('latitude', String(latitude))
+    forecastUrl.searchParams.set('longitude', String(longitude))
+    forecastUrl.searchParams.set('current', 'temperature_2m')
+    forecastUrl.searchParams.set('timezone', 'auto')
+    const forecastResponse = await fetch(forecastUrl.toString(), { signal: AbortSignal.timeout(10000) })
+    if (!forecastResponse.ok) return null
+    const forecastData = await forecastResponse.json() as { timezone?: unknown }
+    const forecastZone = text(forecastData.timezone)
+    return forecastZone ? { label: label || search, zone: forecastZone } : null
+  } catch {
+    return null
+  }
+}
+
+async function currentTimeReply(message: string, language: Language, env: Env): Promise<AssistantReply | null> {
+  const value = message.toLowerCase()
+  const asksTime = /\b(time|date)\b|సమయం|టైమ్|तारीख|समय|वक्त/i.test(value)
+  if (!asksTime || /sunrise|sunset|సూర్యోదయ|సూర్యాస్తమయ|सूर्योदय|सूर्यास्त/i.test(value)) return null
+  const say = (english: string, telugu: string, hindi: string) =>
+    language === 'Telugu' ? telugu : language === 'Hindi' ? hindi : english
+  const place = extractTimePlace(message)
+  const resolved = place ? await resolveTimeZone(place, env) : null
+  const zone = resolved?.zone ?? 'UTC'
+  const label = resolved?.label ?? say('UTC', 'యుటిసి', 'यूटीसी')
+  return {
+    intro: `${say('Current time in', 'ప్రస్తుత సమయం', 'वर्तमान समय')} ${label}:`,
+    sections: [{ title: say('Time now', 'ఇప్పటి సమయం', 'अभी समय'), items: [formatZonedTime(new Date(), zone)] }],
+    note: place
+      ? say(`Resolved "${place}" with free geocoding and time-zone data.`, `"${place}" ను ఉచిత జియోకోడింగ్ మరియు సమయ మండల డేటాతో గుర్తించాను.`, `"${place}" को निःशुल्क जियोकोडिंग और समयक्षेत्र डेटा से पहचाना है।`)
+      : say('Tell me a city or country if you need local time.', 'స్థానిక సమయం కావాలంటే నగరం లేదా దేశం చెప్పండి.', 'स्थानीय समय के लिए शहर या देश बताएँ।'),
+    suggested: [say('Ask time for another place.', 'మరో ప్రాంతంలో సమయం అడగండి.', 'किसी दूसरे स्थान का समय पूछें।')],
+    engine: 'current-time',
+    sourceCount: 0,
+    sources: [],
+    refusal_receipt: null,
+    language,
+    model: 'open-meteo-geocoding',
   }
 }
 
@@ -794,19 +1699,54 @@ async function assistant(request: Request, env: Env): Promise<Response> {
     factPairs.unshift({ key: 'full_name', value: user.full_name })
   }
   const facts = factPairs.map(({ key, value }) => `${key}: ${value}`)
+  const timeReply = await currentTimeReply(message, language, env)
+  if (timeReply) return json(timeReply)
   const quickReply = shortSocialReply(message, language) ?? contextReply(message, language, factPairs, history) ?? currentFactReply(message, language)
   if (quickReply) return json(quickReply)
-  const sources = retrieveSources(message)
+  const isFollowUp = /^(tell me more|continue|go on|what next|next|ok|okay|and|then)$/i.test(message.trim())
+  const lastUserText = [...history].reverse().find((item) => {
+    if (!item || typeof item !== 'object') return false
+    const record = item as { role?: unknown; text?: unknown }
+    return record.role === 'user' && typeof record.text === 'string' && Boolean(record.text.trim())
+  }) as { text: string } | undefined
+  const contextMessage = isFollowUp && lastUserText ? `${lastUserText.text} ${message}` : message
+  const preferredApplication = inferApplication(message) ?? inferApplication(lastUserText?.text ?? '')
+  const sources = retrieveSources(contextMessage, preferredApplication)
+  const fallbackReply = async (): Promise<AssistantReply> => {
+    const preferWeb = isPriceQuestion(message) || /\b(latest|news|today|current|now|who won)\b|తాజా|नवीनतम|आज/i.test(message)
+    if (preferWeb && !sources.length) {
+      const web = await liveWebReply(message, language, env)
+      if (web) return web
+      const general = await generalKnowledgeReply(message, language)
+      if (general) return general
+    }
+    const generated = await freeLlmReply(contextMessage, language, sources, env)
+    if (generated) return generated
+    if (!sources.length && !preferWeb) {
+      const general = await generalKnowledgeReply(message, language)
+      if (general) return general
+      const web = await liveWebReply(message, language, env)
+      if (web) return web
+    }
+    return deterministicAssistantReply(message, contextMessage, language, sources, factPairs, history)
+  }
   let draft: AssistantDraft | null = null
+  let draftModel = ''
+  const startForm = detectFormRequest(message)
   try {
-    draft = await chatJson<AssistantDraft>(
-      env,
-      ASSISTANT_SYSTEM,
-      JSON.stringify({
-        message,
-        language,
-        requested_model: text(body.model) || null,
-        history,
+    const messages: ChatMessage[] = [{ role: 'system', content: ASSISTANT_SYSTEM }]
+    for (const item of history) {
+      if (!item || typeof item !== 'object') continue
+      const record = item as { role?: unknown; text?: unknown }
+      const content = text(record.text)
+      if (!content) continue
+      messages.push({ role: record.role === 'assistant' ? 'assistant' : 'user', content: content.slice(0, 700) })
+    }
+    messages.push({
+      role: 'user',
+      content: JSON.stringify({
+        message: contextMessage,
+        response_language: language,
         saved_facts: facts,
         official_sources: sources.map((source, index) => ({
           number: index + 1,
@@ -816,13 +1756,18 @@ async function assistant(request: Request, env: Env): Promise<Response> {
           excerpt: source.excerpt,
         })),
       }),
-    )
-  } catch {
-    return json(deterministicAssistantReply(message, language, sources, factPairs, history))
+    })
+    const result = await chatJsonMessages<AssistantDraft>(env, messages, { maxTokens: 500, temperature: 0.3 })
+    draft = result.data
+    draftModel = result.model
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    console.error('assistant_ai_failed', detail.slice(0, 300))
   }
+  if (!draft) return json({ ...(await fallbackReply()), start_form: startForm })
   const output = draft && typeof draft === 'object' ? draft : {}
   if (!text(output.intro) && sectionList(output.sections, sources).length === 0) {
-    return json(deterministicAssistantReply(message, language, sources, factPairs, history))
+    return json({ ...(await fallbackReply()), start_form: startForm })
   }
   const emotions = new Set(['neutral', 'happy', 'hopeful', 'calm', 'curious', 'confused', 'worried', 'nervous', 'frustrated', 'sad', 'urgent', 'angry'])
   const detectedEmotion = text(output.emotion).toLowerCase()
@@ -840,27 +1785,27 @@ async function assistant(request: Request, env: Env): Promise<Response> {
     sources: sources.map(({ title, url, last_checked, excerpt }) => ({ title, url, last_checked, excerpt })),
     refusal_receipt: null,
     language,
-    model: 'llama-3.3-70b-fast',
+    model: draftModel,
     emotion,
     tone,
     pace,
   }
-  return json(reply)
+  return json({ ...reply, start_form: startForm })
 }
 
 async function routeApi(request: Request, env: Env, path: string): Promise<Response> {
   if (path === 'health' && request.method === 'GET') {
+    const providers = providerStatus(env)
+    const active = providers.find((p) => p.available)?.name ?? 'rules-only'
     return json({
       status: 'ok',
-      llm_model: 'deterministic-fallback',
-      llm_models: {
-        active: 'deterministic-fallback',
-        available: ['llama-3.3-70b-fast', 'deterministic-fallback'],
-      },
+      llm_model: active,
+      llm_models: { active, available: providers.map((p) => p.name) },
       services: {
         api: 'ok',
-        deterministic: 'ok',
-        workers_ai: 'configured',
+        rules_engine: 'ok',
+        ai: providers.some((p) => p.available) ? 'available' : 'cooling_down',
+        providers,
       },
     })
   }

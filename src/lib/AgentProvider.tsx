@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { detectFormRequest } from '../../shared/forms/templates'
 import { API_BASE } from './api'
 import { agentExplainPrompt, agentReviewPrompt, agentUiCopy } from './agentCopy'
 import {
@@ -13,7 +15,7 @@ import {
   type AgentPhase,
 } from './agentContext'
 import { fallbackAssistantReply, languageLocale, requestAssistantReply, type AssistantReply } from './assistant'
-import { analyzeForm, converseWithForm, detectFormStartKey, isFormExitRequest, isGeneralConversation, type AgentFieldUpdate, type AgentProgress, type AgentValidationIssue } from './forms'
+import { converseWithForm, isFormExitRequest, isGeneralConversation, type AgentFieldUpdate, type AgentProgress, type AgentValidationIssue } from './forms'
 import { useLanguage } from './languageContext'
 import {
   cancelSpeech,
@@ -58,6 +60,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   const [model, setModelState] = useState<string | null>(loadModel)
   const [speechRate, setSpeechRateState] = useState(getSpeechRate)
   const bridgeRef = useRef<AgentFormBridge | null>(null)
+  const navigate = useNavigate()
   const listeningRef = useRef(false)
 
   useEffect(() => {
@@ -149,36 +152,6 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     return merged
   }, [])
 
-  const startFormFromChat = useCallback(
-    async (key: string) => {
-      const analysis = await analyzeForm({ formKey: key, language })
-      const snapshot: AgentFormSnapshot = {
-        key: analysis.template.key,
-        template: analysis.template,
-        values: analysis.values,
-      }
-      const total = analysis.template.fields.length
-      const filled = analysis.template.fields.filter((field) => analysis.values[field.id]?.trim()).length
-      setForm(snapshot)
-      setProgress({ filled, total, percent: total ? Math.round((filled * 100) / total) : 0 })
-      setReviewRequested(false)
-      setConfirmed(false)
-      bridgeRef.current = {
-        key: snapshot.key,
-        template: snapshot.template,
-        values: snapshot.values,
-        applyUpdates: (updates: AgentFieldUpdate[]) => {
-          const merged = mergeBridgeUpdates(updates)
-          setForm((current) =>
-            current ? { ...current, values: { ...current.values, ...merged } } : current,
-          )
-        },
-      }
-      return analysis
-    },
-    [language, mergeBridgeUpdates],
-  )
-
   const sendMessage = useCallback(
     async (raw: string, options: { speak?: boolean } = {}) => {
       const value = raw.trim()
@@ -220,48 +193,22 @@ export function AgentProvider({ children }: { children: ReactNode }) {
       setPhase('processing')
       setNotice('')
 
-      const startKey = generalChat ? null : detectFormStartKey(value)
+      // "I want to apply for Aadhaar" -> open the guided, one-question-at-a-time form screen.
+      const startKey = generalChat || bridge?.template ? null : detectFormRequest(value)
       if (startKey) {
-        try {
-          const analysis = await startFormFromChat(startKey)
-          const firstQuestion = analysis.missing[0]
-          const code = language === 'Telugu' ? 'te' : language === 'Hindi' ? 'hi' : 'en'
-          const required = analysis.template.fields
-            .map((field) => field.labels[code] || field.labels.en || field.labels.te || field.labels.hi)
-            .filter(Boolean)
-          const overview =
-            language === 'Telugu'
-              ? `ఈ ఫారమ్\u200cకు ${required.length} వివరాలు అవసరం: ${required.join(', ')}. నేను వీటిని ఒక్కొక్కటిగా అడుగుతాను.`
-              : language === 'Hindi'
-                ? `इस फ़ॉर्म के लिए ${required.length} विवरण चाहिए: ${required.join(', ')}। मैं इन्हें एक-एक करके पूछूँगा।`
-                : `This form needs ${required.length} details: ${required.join(', ')}. I will ask them one by one.`
-          const replyText = `${overview}\n${firstQuestion?.question ?? ui.noForm}`
-          setEmotion('neutral')
-          setPace(1)
-          setMessages((items) => [
-            ...items,
-            {
-              id: `assistant-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-              role: 'assistant',
-              text: replyText,
-              language,
-              intent: 'field_explanation',
-              askedField: firstQuestion?.id,
-              validationIssues: [],
-              emotion: 'neutral',
-            },
-          ])
-          if (options.speak === false) {
-            setPhase('idle')
-            return
-          }
-          speakText(replyText, 1)
-          return
-        } catch {
-          setNotice(ui.backendError)
-          setPhase('error')
-          return
-        }
+        const opening =
+          language === 'Telugu'
+            ? 'సరే! ఫారమ్ తెరుస్తున్నాను. నేను ఒక్కో ప్రశ్న అడుగుతాను.'
+            : language === 'Hindi'
+              ? 'ठीक है! फ़ॉर्म खोल रहा हूँ। मैं एक-एक सवाल पूछूँगा।'
+              : 'Sure! Opening the form. I will ask one question at a time.'
+        setMessages((items) => [
+          ...items,
+          { id: `assistant-${Date.now()}`, role: 'assistant', text: opening, language, intent: 'open_form', emotion: 'happy' },
+        ])
+        setPhase('idle')
+        navigate(`/fill/${startKey}`)
+        return
       }
 
       const history = messages.map((item) => ({
@@ -357,7 +304,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
       }
       speakText(replyText, replyPace)
     },
-    [form, language, mergeBridgeUpdates, messages, model, speakText, startFormFromChat, ui.backendError, ui.noForm],
+    [form, language, mergeBridgeUpdates, messages, model, navigate, speakText, ui.backendError],
   )
 
   const toggleListening = useCallback(() => {

@@ -52,3 +52,6 @@ android/local.properties
 
 # Cloudflare local state
 .wrangler/
+
+# Local backup made before the voice-agent upgrade (safe to delete)
+.backup-before-voice-agent-upgrade/
