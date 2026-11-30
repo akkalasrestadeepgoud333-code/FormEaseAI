@@ -47,6 +47,16 @@ function readFlag(key: string, fallback: boolean) {
   }
 }
 
+const DIGITS_EXPECTED: Partial<Record<string, number>> = { mobile_in: 10, aadhaar: 12, pincode: 6 }
+
+/** Tells the microphone what kind of answer is coming, so it waits through natural pauses. */
+function expectFor(field: { kind: string; id: string } | undefined): { digits?: number; long?: boolean } | undefined {
+  if (!field) return undefined
+  if (DIGITS_EXPECTED[field.kind]) return { digits: DIGITS_EXPECTED[field.kind] }
+  if (field.kind === 'name' || field.kind === 'email' || /address|street|locality|landmark/.test(field.id)) return { long: true }
+  return undefined
+}
+
 export function GuidedFormPage() {
   const { key = '' } = useParams()
   if (!isKnownTemplate(key)) return <FormPicker />
@@ -83,6 +93,7 @@ function GuidedForm({ formKey }: { formKey: string }) {
   const [phase, setPhase] = useState<Phase>('idle')
   const [heard, setHeard] = useState('')
   const [notice, setNotice] = useState('')
+  const [noticeDetail, setNoticeDetail] = useState('')
   const [level, setLevel] = useState(0)
   const [offline, setOffline] = useState(false)
   const [typed, setTyped] = useState('')
@@ -138,6 +149,7 @@ function GuidedForm({ formKey }: { formKey: string }) {
     cancelSpeech()
     setHeard('')
     setNotice('')
+    setNoticeDetail('')
     setPhase('listening')
     listenRef.current = startListening(
       locale,
@@ -153,9 +165,11 @@ function GuidedForm({ formKey }: { formKey: string }) {
         setShowKeyboard(true)
       },
       {
+        expect: expectFor(template.fields.find((f) => f.id === stateRef.current.current)),
         onPartial: (text) => setHeard(text),
         onLevel: setLevel,
-        onNothingHeard: (reason) => {
+        onNothingHeard: (reason, detail) => {
+          setNoticeDetail(detail ?? '')
           setPhase('idle')
           setHeard('')
           setNotice(nothingHeardText(reason, language))
@@ -167,7 +181,7 @@ function GuidedForm({ formKey }: { formKey: string }) {
       },
     )
     if (!listenRef.current) setPhase('idle')
-  }, [language, locale])
+  }, [language, locale, template])
 
   const talk = useCallback(
     (text: string, pace = 1, thenListen = false) => {
@@ -193,7 +207,7 @@ function GuidedForm({ formKey }: { formKey: string }) {
   )
 
   const send = useCallback(
-    async (message: string, opts: { start?: boolean } = {}) => {
+    async (message: string, opts: { start?: boolean; voice?: boolean } = {}) => {
       const text = message.trim()
       if (!text && !opts.start) return
       if (busyRef.current) return
@@ -211,11 +225,14 @@ function GuidedForm({ formKey }: { formKey: string }) {
           current: snapshot.current,
           history: snapshot.history,
           start: opts.start,
+          voice: opts.voice,
         })
         setOffline(Boolean(turn.offline))
         setValues(turn.values)
         setCurrent(turn.current)
         setDone(turn.done)
+        // Name read back for a spelling check: open the text box so it can be typed instead.
+        if (turn.intent === 'confirm_name' || turn.intent === 'spell_name') setShowKeyboard(true)
         setHistory([...nextHistory, { role: 'assistant', text: turn.text, at: Date.now() }])
         busyRef.current = false
         if (turn.exit) {
@@ -233,7 +250,7 @@ function GuidedForm({ formKey }: { formKey: string }) {
     [formKey, handsFree, lang, navigate, talk, ui.saveError],
   )
   useLayoutEffect(() => {
-    sendRef.current = (message: string) => void send(message)
+    sendRef.current = (message: string) => void send(message, { voice: true })
   }, [send])
 
   // first visit: greet and ask the first question
@@ -420,6 +437,7 @@ function GuidedForm({ formKey }: { formKey: string }) {
             <p className="mt-3 text-lg font-medium text-ink">{phase === 'listening' ? ui.listening : ui.speak}</p>
             {phase === 'listening' && heard && <p className="mt-1 text-base text-muted">“{heard}”</p>}
             {notice && <p className="mt-2 max-w-md text-center text-sm text-danger">{notice}</p>}
+            {notice && noticeDetail && <p className="mt-1 text-center text-[10px] text-muted">({noticeDetail})</p>}
           </div>
 
           {/* typing */}

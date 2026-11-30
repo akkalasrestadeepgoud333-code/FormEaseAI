@@ -163,7 +163,8 @@ async function converse(request: Request, env: Env, user: UserRecord): Promise<R
     .filter((item) => item.text)
   const current = asText(body.current_field) || lastAskedField(rawHistory)
 
-  const turn = await formTurn(env, { template, values, message, lang, current, history, start })
+  const voice = body.voice === true
+  const turn = await formTurn(env, { template, values, message, lang, current, history, start, voice })
   const currentField = turn.current ? template.fields.find((f) => f.id === turn.current) : undefined
   return json({
     // new fields

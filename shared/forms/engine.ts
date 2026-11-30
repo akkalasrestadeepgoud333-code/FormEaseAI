@@ -191,6 +191,9 @@ export function detectCommand(message: string): { command: Command; target?: str
   if (!text) return { command: null }
   for (const [command, re] of COMMANDS) if (re.test(text)) return { command }
 
+  // "why do you need my name for this?" — explain why this question is asked
+  if (/^(?:but |and |so )?(?:why|ఎందుకు|क्यों)\b/u.test(text) && text.split(' ').length <= 10 && !/\b(change|edit|go|move)\b/.test(text)) return { command: 'why' }
+
   // "go back to the first question", "start again from the beginning", "మొదటి ప్రశ్నకు వెళ్ళు"
   if (FIRST_DIRECT.test(text) || (NAV_VERB.test(text) && FIRST_WORDS_NAV.test(text))) return { command: 'change', target: FIRST_TARGET }
 
@@ -566,6 +569,8 @@ export type TurnInput = {
   current?: string | null
   history?: Array<{ role: string; text: string }>
   start?: boolean
+  /** The message came from speech-to-text (names then get read back for a spelling check). */
+  voice?: boolean
 }
 
 /** Handles the yes/no answer to "Did you mean 63032 22296?". Returns null if nothing is pending. */
@@ -573,8 +578,19 @@ export function resolvePending(input: { template: FormTemplate; lang: Lang; valu
   const { field, lang } = input
   const pending = input.values[PENDING(field.id)]
   if (!pending) return null
-  const answer = parseYesNo(input.message)
   const base = { template: input.template, lang, emotion: input.emotion, engine: input.engine, seed: input.seed }
+  if (field.kind === 'name') {
+    // "no, it is S R E S T A D E E P" — a correction said in the same breath replaces the guess
+    const rest = input.message.trim().replace(/^(?:(?:no|nope|wrong|not correct|incorrect|it'?s|it is|the spelling is|spelling is|correct spelling is|కాదు|नहीं)[,.\s]+)+/iu, '').trim()
+    if (rest && rest !== input.message.trim() && parseYesNo(rest) === null) {
+      const corrected = parseFor(field, rest, input.values)
+      if (corrected.ok) {
+        const values = setValue(input.values, field, corrected.value)
+        return compose({ ...base, values, intent: 'provide_field', acks: [{ field, value: corrected.value }], updates: [{ field: field.id, value: corrected.value, display: displayValue(field, corrected.value, lang) }] })
+      }
+    }
+  }
+  const answer = parseYesNo(input.message)
   if (answer === 'Yes') {
     const values = setValue(input.values, field, pending)
     return compose({ ...base, values, intent: 'provide_field', acks: [{ field, value: pending }], updates: [{ field: field.id, value: pending, display: displayValue(field, pending, lang) }] })
@@ -583,6 +599,7 @@ export function resolvePending(input: { template: FormTemplate; lang: Lang; valu
   delete values[PENDING(field.id)]
   if (answer === 'No') {
     delete values[HEARD(field.id)]
+    if (field.kind === 'name') return compose({ ...base, values, intent: 'spell_name', lead: say('spellName', lang), forceField: field, skipQuestion: true })
     return compose({ ...base, values, intent: 'invalid', lead: say('sayFullNumber', lang), forceField: field, skipQuestion: true })
   }
   // anything else: treat it as a fresh answer
@@ -661,6 +678,11 @@ function changeTurn(input: { template: FormTemplate; lang: Lang; values: Values;
   return compose({ ...base, values, intent: 'change', lead, forceField: wanted })
 }
 
+/** The person spelled the name out letter by letter: no need to read it back. */
+function spelledOut(message: string): boolean {
+  return (message.match(/(?:^|\s)[a-z](?=[\s.-]|$)/gi) ?? []).length >= 3
+}
+
 export function deterministicTurn(input: TurnInput): TurnResult {
   const { template, lang } = input
   let values = { ...input.values }
@@ -707,6 +729,18 @@ export function deterministicTurn(input: TurnInput): TurnResult {
   // explain why this detail is needed and ask again. ("98480 12345, okay?" is still an answer.)
   if (field.kind !== 'yesno' && field.kind !== 'consent' && looksLikeQuestion(input.message, parsed.ok)) {
     return compose({ ...base, values, intent: 'explain', explain: field, forceField: field })
+  }
+  if (parsed.ok && input.voice && field.kind === 'name' && !spelledOut(input.message)) {
+    // Speech engines often mangle Indian names ("Srestadeep" → "Dr. Deep"): read it back first.
+    values = { ...values, [PENDING(field.id)]: parsed.value }
+    return compose({
+      ...base,
+      values,
+      intent: 'confirm_name',
+      lead: say('nameCheck', lang, { value: displayValue(field, parsed.value, lang) }),
+      forceField: field,
+      skipQuestion: true,
+    })
   }
   if (parsed.ok) {
     values = setValue(values, field, parsed.value)

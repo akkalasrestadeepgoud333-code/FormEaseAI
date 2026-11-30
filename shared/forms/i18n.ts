@@ -82,6 +82,16 @@ export const PHRASES = {
     'మీరు ముందు చెప్పినదానితో కలిపితే: {value}. ఇది సరైనదేనా? అవును లేదా కాదు అనండి.',
     'आपने पहले जो बताया उसके साथ जोड़कर: {value}। क्या यह सही है? हाँ या नहीं कहिए।',
   ),
+  nameCheck: L(
+    'I wrote the name as {value}. Is the spelling right? Say yes — or spell it letter by letter, or type it below.',
+    'పేరును {value} అని రాశాను. స్పెల్లింగ్ సరైనదేనా? అవును అనండి — లేదా అక్షరం అక్షరం చెప్పండి, లేదా కింద టైప్ చేయండి.',
+    'मैंने नाम {value} लिखा है। क्या स्पेलिंग सही है? हाँ कहिए — या अक्षर-अक्षर बोलिए, या नीचे टाइप कीजिए।',
+  ),
+  spellName: L(
+    'Okay. Please spell it letter by letter — like S R E S T A — or type it in the box.',
+    'సరే. దయచేసి అక్షరం అక్షరం చెప్పండి — ఉదా. S R E S T A — లేదా బాక్స్‌లో టైప్ చేయండి.',
+    'ठीक है। कृपया अक्षर-अक्षर बोलिए — जैसे S R E S T A — या बॉक्स में टाइप कीजिए।',
+  ),
   sayFullNumber: L(
     'Please say the full number once more, slowly in small groups — like 630 322 2296 — or type it in the box.',
     'దయచేసి పూర్తి నంబర్ మళ్ళీ ఒకసారి, చిన్న గుంపులుగా నెమ్మదిగా చెప్పండి — ఉదా. 630 322 2296 — లేదా బాక్స్‌లో టైప్ చేయండి.',

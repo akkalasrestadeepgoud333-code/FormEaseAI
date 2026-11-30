@@ -3,6 +3,7 @@ import { SpeechRecognition } from '@capacitor-community/speech-recognition'
 import { TextToSpeech } from '@capacitor-community/text-to-speech'
 import { API_BASE } from './api'
 import { preloadLocalWhisper, transcribeLocally } from './localWhisper'
+import { digitsFrom } from '../../shared/forms/parse'
 
 type SpeechResult = { isFinal: boolean; 0: { transcript: string } }
 type SpeechRecognitionEventLike = {
@@ -61,6 +62,12 @@ export type SpeechHandlers = {
   onLevel?: (level: number) => void
   /** The on-device voice model is downloading (first use only), 0–100. */
   onModelProgress?: (percent: number) => void
+  /**
+   * What answer is expected, so the agent knows when the person has finished their turn
+   * (like LiveKit's turn detection): it keeps listening through pauses inside a phone or Aadhaar
+   * number ("6303 … 22 … 96") and answers quickly once all the digits are there.
+   */
+  expect?: { digits?: number; long?: boolean }
   /** Listening ended without any words. */
   onNothingHeard?: (reason: 'silent' | 'unclear' | 'quota', detail?: string) => void
 }
@@ -152,6 +159,17 @@ function startLevelMeter(onLevel?: (level: number) => void): LevelMeter {
 const HEARD_VOICE_LEVEL = 0.12
 
 /** Microsoft Edge's online recogniser is reliable in single-sentence mode. */
+/** How long to wait after the last word before treating the answer as finished (ms). */
+function endOfTurnDelay(preview: string, settled: boolean, expect?: SpeechHandlers['expect']): number {
+  if (expect?.digits) {
+    const count = digitsFrom(preview).length
+    if (count >= expect.digits) return 600 // all digits are there: answer right away
+    if (count > 0) return 4000 // mid-number pause: keep listening for the rest
+  }
+  const base = settled ? 1200 : 2200
+  return expect?.long ? base + 600 : base
+}
+
 function isEdge(): boolean {
   return /Edg\//.test(navigator.userAgent)
 }
@@ -416,6 +434,8 @@ function startBrowserRecognition(
 
   const recognition = new Recognition()
   let finalText = ''
+  // Words shown on screen so far (final + not-yet-final). Kept so that tapping stop never loses them.
+  let lastPreview = ''
   let processedResults = 0
   let finished = false
   let silenceTimer: ReturnType<typeof setTimeout> | null = null
@@ -431,7 +451,8 @@ function startBrowserRecognition(
     if (activeRecognition?.recognition !== recognition) stoppedByUser = true
     if (silenceTimer) clearTimeout(silenceTimer)
     if (activeRecognition?.recognition === recognition) activeRecognition = null
-    const transcript = finalText.trim()
+    // Chrome often keeps words "not final" until a pause; if the person stops first, use what was shown.
+    const transcript = (finalText.trim() || lastPreview).trim()
     const recording = meter.stop()
     if (emitResult && transcript) {
       noteBrowserRecognition(true)
@@ -488,7 +509,10 @@ function startBrowserRecognition(
     }
     processedResults = event.results.length
     const preview = `${finalText}${interim}`.trim()
-    if (preview) handlers.onPartial?.(preview)
+    if (preview) {
+      lastPreview = preview
+      handlers.onPartial?.(preview)
+    }
     // Send automatically once the person pauses, so nobody has to tap the mic again.
     if (silenceTimer) clearTimeout(silenceTimer)
     if (preview) {
@@ -497,7 +521,7 @@ function startBrowserRecognition(
           if (!finalText.trim()) finalText = preview
           recognition.stop()
         }
-      }, finalText.trim() && !interim.trim() ? 1200 : 2200)
+      }, endOfTurnDelay(preview, Boolean(finalText.trim() && !interim.trim()), handlers.expect))
     }
   }
   recognition.onerror = (event) => {
@@ -618,6 +642,8 @@ function startMediaRecording(
         source.connect(analyser)
         const samples = new Uint8Array(analyser.fftSize)
         session.heardVoice = false
+        // Recording can't see the words yet, so allow longer pauses for numbers and addresses.
+        const silenceLimit = handlers.expect?.digits ? 2200 : handlers.expect?.long ? 1600 : 1000
         let speechStarted = false
         let lastVoiceAt = Date.now()
         const monitor = () => {
@@ -635,7 +661,7 @@ function startMediaRecording(
           if (level > 0.02) {
             speechStarted = true
             lastVoiceAt = Date.now()
-          } else if (speechStarted && Date.now() - lastVoiceAt > 1000) {
+          } else if (speechStarted && Date.now() - lastVoiceAt > silenceLimit) {
             stopListening()
             return
           }

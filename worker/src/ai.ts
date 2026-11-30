@@ -15,13 +15,24 @@ import { bytesToBase64, extractJson, languageCode } from './util'
 // ---------------------------------------------------------------------------
 
 export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string }
-export type ChatOptions = { json?: boolean; maxTokens?: number; temperature?: number; timeoutMs?: number }
+export type ChatOptions = {
+  json?: boolean
+  maxTokens?: number
+  temperature?: number
+  /** Per-model time limit. */
+  timeoutMs?: number
+  /** Give up on the AI altogether after this long (the caller then answers with the rules). */
+  deadlineMs?: number
+}
 export type ChatResult = { text: string; model: string }
 
+// Fastest first: a voice conversation needs a reply in a second or two. Every value the model
+// proposes is checked again by the form rules, so a small model is safe here. (Also uses far
+// fewer of the free daily "neurons" than the big models.)
 const DEFAULT_WORKERS_MODELS = [
-  '@cf/google/gemma-4-26b-a4b-it',
+  '@cf/meta/llama-3.1-8b-instruct-fast',
   '@cf/meta/llama-4-scout-17b-16e-instruct',
-  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  '@cf/google/gemma-4-26b-a4b-it',
 ]
 
 const cooldownUntil = new Map<string, number>()
@@ -164,8 +175,13 @@ export async function chat(env: Env, messages: ChatMessage[], options: ChatOptio
     })
   }
 
+  const startedAt = Date.now()
   for (const attempt of attempts) {
     if (coolingDown(attempt.name)) continue
+    if (options.deadlineMs && Date.now() - startedAt > options.deadlineMs) {
+      errors.push('deadline reached')
+      break
+    }
     try {
       const text = stripThinking(await attempt.run())
       if (!text) throw new Error('empty response')

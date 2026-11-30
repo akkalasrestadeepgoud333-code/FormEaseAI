@@ -274,6 +274,25 @@ eq('detect: "Aadhaar card fill" heard as "Other cut-fall"', detectFormRequest('O
 eq('detect: "PAN card" heard as "Fan Cut"', detectFormRequest('Fan Cut apply'), 'pan-card')
 eq('detect: fee question is not a request', detectFormRequest('what is the aadhar fee?'), null)
 
+// --- spoken names are read back for a spelling check ("Srestadeep" heard as "Dr. Deep")
+{
+  const atName = { purpose: 'Enrolment', resident_status: 'Resident Indian' }
+  const heard = deterministicTurn({ template: aadhaar, values: atName, message: 'Dr. Deep', lang: 'en', current: 'full_name', voice: true })
+  eq('name: read back, not saved yet', heard.intent, 'confirm_name')
+  eq('name: not saved', heard.values.full_name, undefined)
+  truthy('name: shows what was heard', heard.text.includes('DEEP'))
+  const no = deterministicTurn({ template: aadhaar, values: heard.values, message: 'no', lang: 'en', current: 'full_name' })
+  eq('name: no -> asks to spell', no.intent, 'spell_name')
+  const spelled = deterministicTurn({ template: aadhaar, values: no.values, message: 'S R E S T A D E E P', lang: 'en', current: 'full_name', voice: true })
+  eq('name: spelled letters saved', spelled.values.full_name, 'SRESTADEEP')
+  const inOne = deterministicTurn({ template: aadhaar, values: heard.values, message: 'no it is S R E S T A deep goud', lang: 'en', current: 'full_name', voice: true })
+  eq('name: "no it is ..." corrects at once', inOne.values.full_name, 'SRESTA DEEP GOUD')
+  const yes = deterministicTurn({ template: aadhaar, values: heard.values, message: 'yes', lang: 'en', current: 'full_name' })
+  eq('name: yes saves', yes.values.full_name, 'DEEP')
+  const typed = deterministicTurn({ template: aadhaar, values: atName, message: 'Ravi Kumar', lang: 'en', current: 'full_name' })
+  eq('name: typed is saved directly', typed.values.full_name, 'RAVI KUMAR')
+}
+
 // --- navigation by voice: "move back to the first question", "change this field"
 {
   const filled = { purpose: 'Enrolment', resident_status: 'Resident Indian', full_name: 'RAVI', gender: 'Male', date_of_birth: '1995-08-15', dob_type: 'Declared' }

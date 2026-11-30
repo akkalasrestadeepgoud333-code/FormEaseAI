@@ -39,7 +39,7 @@ import {
   type TurnResult,
 } from '../../shared/forms/engine'
 import { langName, pick, say } from '../../shared/forms/i18n'
-import { displayValue } from '../../shared/forms/parse'
+import { displayValue, looksLikeQuestion } from '../../shared/forms/parse'
 import type { FormField, FormTemplate, Lang, ValidationIssue, Values } from '../../shared/forms/types'
 
 export type HistoryItem = { role: string; text: string }
@@ -114,10 +114,17 @@ function needsModel(field: FormField | null, message: string, values: Values, em
   const { command, target } = detectCommand(text)
   if (command && command !== 'change') return false
   if (command === 'change') return !target
+  // "why do you need my name?" — the form already knows why it asks each question: answer instantly.
+  if (/^(?:but\s+|and\s+|so\s+)?(?:why|ఎందుకు|क्यों)\b/iu.test(text) && wordCount <= 10) return false
   if (/\?/.test(text) || /^(why|what|how|which|where|when|can|should|is it|do i|ఎందుకు|ఏమిటి|ఎలా|ఏది|ఎక్కడ|క్యా|क्यों|क्या|कैसे|कौन|कहाँ)\b/iu.test(text)) return true
-  if (!['neutral', 'happy'].includes(emotion)) return true
   const parsed = parseFor(field, text, values)
-  if (parsed.ok) return wordCount > (field.kind === 'text' || field.kind === 'name' ? 6 : 10)
+  // A clear answer is handled by the rules (instant), even if said with feeling or extra words.
+  if (parsed.ok) {
+    // Several details in one sentence ("Ravi Kumar and I was born in 1990"): the AI picks them all up.
+    const moreDetails = wordCount > 6 && /\b(and|also|born|father|mother|husband|mobile|phone|email|address|live|living|pin)\b|మరియు|और/iu.test(text)
+    return moreDetails || wordCount > 14
+  }
+  if (!['neutral', 'happy'].includes(emotion)) return true
   return true
 }
 
@@ -205,6 +212,7 @@ export type FormTurnRequest = {
   history?: HistoryItem[]
   start?: boolean
   notes?: string
+  voice?: boolean
 }
 
 export async function formTurn(env: Env, req: FormTurnRequest): Promise<TurnResult & { model: string }> {
@@ -216,7 +224,7 @@ export async function formTurn(env: Env, req: FormTurnRequest): Promise<TurnResu
   const lexicon = detectEmotion(req.message, history.filter((h) => h.role === 'user').map((h) => h.text))
 
   const ruleTurn = async (): Promise<TurnResult & { model: string }> => {
-    const turn = deterministicTurn({ template, values: req.values, message: req.message, lang, current: current?.id ?? null, history })
+    const turn = deterministicTurn({ template, values: req.values, message: req.message, lang, current: current?.id ?? null, history, voice: req.voice })
     const { values, note } = await enrichFromPin(template, req.values, turn.values, lang)
     if (values === turn.values) return { ...turn, model: 'rules' }
     const again = compose({ template, lang, values, emotion: turn.emotion, intent: turn.intent, acks: turn.updates.map((u) => ({ field: template.fields.find((f) => f.id === u.field)!, value: u.value })), notes: [note], updates: turn.updates, engine: 'rules' })
@@ -231,6 +239,8 @@ export async function formTurn(env: Env, req: FormTurnRequest): Promise<TurnResu
       : failedAnswerTurn({ template, lang, values: req.values, field: current, message: req.message, emotion: lexicon, engine: 'rules' })
     if (turn) return { ...turn, model: 'rules' }
   }
+  // A spoken name is read back for a spelling check by the rules (no AI needed for that).
+  if (req.voice && current?.kind === 'name' && !detectCommand(req.message).command && !looksLikeQuestion(req.message, true) && parseFor(current, req.message, req.values).ok) return ruleTurn()
   if (!needsModel(current, req.message, req.values, lexicon)) return ruleTurn()
 
   let model: ModelTurn
@@ -244,7 +254,8 @@ export async function formTurn(env: Env, req: FormTurnRequest): Promise<TurnResu
       role: 'user',
       content: `${contextBlock(template, req.values, current, lang, req.notes ?? '')}\n\nPERSON SAID: "${req.message.slice(0, 800)}"`,
     })
-    const result = await chatJsonMessages<ModelTurn>(env, messages, { maxTokens: 450, temperature: 0.2, timeoutMs: 12000 })
+    // A voice conversation can't wait 10-20 s. Short replies, one fast try, then the rules answer.
+    const result = await chatJsonMessages<ModelTurn>(env, messages, { maxTokens: 260, temperature: 0.2, timeoutMs: 5500, deadlineMs: 6000 })
     model = result.data && typeof result.data === 'object' ? result.data : {}
     modelName = result.model
   } catch (error) {

@@ -75,6 +75,8 @@ export async function agentTurn(input: {
   current: string | null
   history: ChatLine[]
   start?: boolean
+  /** The message came from the microphone (speech-to-text). */
+  voice?: boolean
 }): Promise<AgentTurn> {
   const template = findTemplate(input.key)
   try {
@@ -90,6 +92,7 @@ export async function agentTurn(input: {
         current_field: input.current,
         history: input.history.slice(-12).map((h) => ({ role: h.role, text: h.text })),
         start: Boolean(input.start),
+        voice: Boolean(input.voice),
       }),
       signal: AbortSignal.timeout(20000),
     })
@@ -100,7 +103,7 @@ export async function agentTurn(input: {
   } catch {
     const turn = input.start
       ? startTurn(template, input.values, input.lang)
-      : deterministicTurn({ template, values: input.values, message: input.message, lang: input.lang, current: input.current, history: input.history })
+      : deterministicTurn({ template, values: input.values, message: input.message, lang: input.lang, current: input.current, history: input.history, voice: input.voice })
     return { ...turn, model: 'offline-rules', offline: true }
   }
 }

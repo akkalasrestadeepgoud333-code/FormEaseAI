@@ -399,7 +399,9 @@ export function matchOptions(raw: string, options: FieldOption[]): FieldOption[]
 // ---------------------------------------------------------------------------
 
 const NAME_PREFIXES = [
-  /^(?:my|the)\s+(?:full\s+)?name\s+(?:is|was)\s+/i,
+  // spoken filler before the name: "umm actually ok so ..."
+  /^(?:(?:um+|uh+|hmm+|er+|ok(?:ay)?|so|well|actually|basically|like|yes|yeah|sure|right)[,\s]+)+/i,
+  /^(?:my|the)\s+(?:full\s+|complete\s+|whole\s+)?name\s+(?:is|was)\s+(?:like\s+)?/i,
   /^(?:my\s+)?(?:father'?s?|mother'?s?|husband'?s?|guardian'?s?|wife'?s?)\s+name\s+(?:is\s+)?/i,
   /^name\s*(?:is|:|-)\s*/i,
   /^(?:i\s+am|i'm|im|this\s+is|it\s+is|it'?s|call\s+me)\s+/i,
@@ -407,11 +409,34 @@ const NAME_PREFIXES = [
   /^(?:मेरा|मेरी|हमारा)\s*(?:पूरा\s*)?नाम\s*/u,
   /^(?:मैं|मै)\s+/u,
 ]
-const NAME_SUFFIXES = [/\s*(?:है|हैं|हूँ|हूं)\s*$/u, /\s*(?:అండి|అని|గారు)\s*$/u]
+const NAME_SUFFIXES = [
+  /\s*(?:है|हैं|हूँ|हूं)\s*$/u,
+  /\s*(?:అండి|అని|గారు)\s*$/u,
+  /[,\s]+(?:you know|only|sir|madam|ma'?am|that'?s it|thats it|thank you|thanks|please|ok(?:ay)?)$/i,
+]
 const TITLES = /^(?:mr|mrs|ms|miss|dr|shri|sri|smt|kumari|km|master|prof|श्री|श्रीमती|सुश्री|डॉ|కుమారి|శ్రీ|శ్రీమతి|డా)\.?\s+/iu
 
+/** "S R E S T A deep" / "s-r-e-s-t-a" (spelled out by voice) -> "SRESTA deep". */
+export function joinSpelledLetters(text: string): string {
+  const parts = text.replace(/\b([a-z])[.-](?=[a-z]\b)/gi, '$1 ').split(/\s+/)
+  const out: string[] = []
+  let run = ''
+  for (const part of parts) {
+    const letter = part.replace(/\.$/, '')
+    if (/^[a-z]$/i.test(letter)) {
+      run += letter
+      continue
+    }
+    if (run) out.push(run.length >= 3 ? run : run.split('').join(' '))
+    run = ''
+    out.push(part)
+  }
+  if (run) out.push(run.length >= 3 ? run : run.split('').join(' '))
+  return out.join(' ')
+}
+
 export function parseName(raw: string): ParseResult {
-  let value = clean(raw).replace(/[.!?,;:]+$/g, '').trim()
+  let value = joinSpelledLetters(clean(raw)).replace(/[.!?,;:]+$/g, '').trim()
   for (const re of NAME_PREFIXES) value = value.replace(re, '')
   for (const re of NAME_SUFFIXES) value = value.replace(re, '')
   for (let i = 0; i < 3; i += 1) value = value.replace(TITLES, '')
