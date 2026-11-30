@@ -18,6 +18,8 @@ import {
   Volume2,
   VolumeX,
   WifiOff,
+  AudioLines,
+  PhoneOff,
 } from 'lucide-react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useLanguage } from '../lib/languageContext'
@@ -25,6 +27,7 @@ import { languageLocale } from '../lib/assistant'
 import { uiCopy, fillCopy, voiceErrorText, nothingHeardText, voiceModelText } from '../lib/uiCopy'
 import { agentTurn, clearGuidedSession, loadGuidedSession, saveGuidedSession, type ChatLine } from '../lib/formAgent'
 import { cancelSpeech, speak, startListening, stopListening, type ListeningHandle } from '../lib/speech'
+import { LiveError, liveTalkAvailable, startLiveTalk, type LiveHandle, type LiveState } from '../lib/liveTalk'
 import { fieldOptions, isRequired, missingRequired, progressOf, questionFor, visibleFields, type ChoiceOption } from '../../shared/forms/engine'
 import { pick, say, toLang } from '../../shared/forms/i18n'
 import { displayValue } from '../../shared/forms/parse'
@@ -104,6 +107,11 @@ function GuidedForm({ formKey }: { formKey: string }) {
   const [consent, setConsent] = useState(false)
   const [pdfState, setPdfState] = useState<'idle' | 'working' | 'done' | 'error'>('idle')
   const [pdfError, setPdfError] = useState('')
+  const [live, setLive] = useState<LiveState | null>(null)
+  const [liveAvailable, setLiveAvailable] = useState(false)
+  const [liveLevel, setLiveLevel] = useState(0)
+  const [liveHeard, setLiveHeard] = useState('')
+  const liveRef = useRef<LiveHandle | null>(null)
   const listenRef = useRef<ListeningHandle | null>(null)
   const busyRef = useRef(false)
   const startedRef = useRef(false)
@@ -207,10 +215,10 @@ function GuidedForm({ formKey }: { formKey: string }) {
   )
 
   const send = useCallback(
-    async (message: string, opts: { start?: boolean; voice?: boolean } = {}) => {
+    async (message: string, opts: { start?: boolean; voice?: boolean; silent?: boolean } = {}) => {
       const text = message.trim()
-      if (!text && !opts.start) return
-      if (busyRef.current) return
+      if (!text && !opts.start) return null
+      if (busyRef.current) return null
       busyRef.current = true
       setPhase('thinking')
       const snapshot = stateRef.current
@@ -235,16 +243,23 @@ function GuidedForm({ formKey }: { formKey: string }) {
         if (turn.intent === 'confirm_name' || turn.intent === 'spell_name') setShowKeyboard(true)
         setHistory([...nextHistory, { role: 'assistant', text: turn.text, at: Date.now() }])
         busyRef.current = false
+        if (opts.silent) {
+          // Live talk speaks the reply itself
+          setPhase('idle')
+          return turn
+        }
         if (turn.exit) {
           talk(turn.speech, turn.pace)
           setTimeout(() => navigate('/'), 2500)
-          return
+          return turn
         }
         talk(turn.speech, turn.pace, handsFree && !turn.done)
+        return turn
       } catch {
         busyRef.current = false
         setPhase('idle')
         setNotice(ui.saveError)
+        return null
       }
     },
     [formKey, handsFree, lang, navigate, talk, ui.saveError],
@@ -261,7 +276,88 @@ function GuidedForm({ formKey }: { formKey: string }) {
     else if (!saved.current && !saved.done) void send('', { start: true })
   }, [saved, send])
 
+  // --- Live talk (Gemini Live): a natural, interruptible voice conversation -----------------
+  useEffect(() => {
+    let active = true
+    void liveTalkAvailable().then((ok) => active && setLiveAvailable(ok))
+    return () => {
+      active = false
+      liveRef.current?.stop()
+    }
+  }, [])
+
+  // Changes made on screen during Talk live (typed answer, tapped option) go to the agent too.
+  const liveEchoRef = useRef('')
+  useEffect(() => {
+    if (!liveRef.current) return
+    const key = JSON.stringify([values, current])
+    if (key === liveEchoRef.current) return
+    liveEchoRef.current = key
+    liveRef.current.sync({ values, current, done, history: history.map((h) => ({ role: h.role, text: h.text })) })
+  }, [values, current, done, history])
+
+  const startLive = async () => {
+    cancelSpeech()
+    stopListening()
+    listenRef.current = null
+    setPhase('idle')
+    setNotice('')
+    setLive('connecting')
+    const snapshot = stateRef.current
+    try {
+      liveRef.current = await startLiveTalk({
+        state: {
+          form_key: formKey,
+          language: lang === 'te' ? 'telugu' : lang === 'hi' ? 'hindi' : 'english',
+          values: snapshot.values,
+          current: snapshot.current,
+          history: snapshot.history.map((h) => ({ role: h.role, text: h.text })),
+          done,
+        },
+        onFormState: (next) => {
+          // the agent saved an answer or moved on: show it
+          liveEchoRef.current = JSON.stringify([next.values, next.current])
+          setValues(next.values)
+          setCurrent(next.current)
+          setDone(next.done)
+          setLiveHeard('')
+          setHistory(next.history.map((h) => ({ role: h.role, text: h.text, at: Date.now() })))
+        },
+        onState: (state) => {
+          setLive(state === 'ended' ? null : state)
+          if (state === 'ended') {
+            liveRef.current = null
+            setLiveLevel(0)
+            setNotice(ui.live.ended)
+          }
+          if (state === 'error') {
+            liveRef.current?.stop()
+            liveRef.current = null
+            setLive(null)
+            setNotice(ui.live.errConnect)
+          }
+        },
+        onUserText: setLiveHeard,
+        onLevel: setLiveLevel,
+      })
+    } catch (error) {
+      liveRef.current = null
+      setLive(null)
+      const code = error instanceof LiveError ? error.code : 'LIVE_CONNECT'
+      setNotice(code === 'LIVE_MIC' ? ui.live.errMic : code === 'LIVE_DISABLED' || code === 'LIVE_AGENT' ? ui.live.errOff : code === 'LIVE_BUSY' ? ui.live.errBusy : ui.live.errConnect)
+      setNoticeDetail(error instanceof Error ? error.message.slice(0, 120) : '')
+    }
+  }
+
+  const endLive = () => {
+    liveRef.current?.stop()
+    liveRef.current = null
+    setLive(null)
+    setLiveLevel(0)
+  }
+
   const onMic = () => {
+    if (live) endLive()
     if (phase === 'listening') {
       listenRef.current?.stop()
       stopListening()
@@ -419,6 +515,11 @@ function GuidedForm({ formKey }: { formKey: string }) {
             </div>
           )}
 
+          {/* Live talk: natural conversation, interruptible */}
+          {live ? (
+            <LivePanel state={live} level={liveLevel} heard={liveHeard} copy={ui.live} onEnd={endLive} />
+          ) : (
+          <>
           {/* big microphone */}
           <div className="mt-6 flex flex-col items-center">
             <button
@@ -438,7 +539,18 @@ function GuidedForm({ formKey }: { formKey: string }) {
             {phase === 'listening' && heard && <p className="mt-1 text-base text-muted">“{heard}”</p>}
             {notice && <p className="mt-2 max-w-md text-center text-sm text-danger">{notice}</p>}
             {notice && noticeDetail && <p className="mt-1 text-center text-[10px] text-muted">({noticeDetail})</p>}
+            {liveAvailable && (
+              <button
+                type="button"
+                onClick={() => void startLive()}
+                className="mt-4 inline-flex min-h-12 items-center gap-2 rounded-full border-2 border-brand bg-brand-soft px-5 text-base font-semibold text-brand hover:bg-brand hover:text-white"
+              >
+                <AudioLines className="h-5 w-5" aria-hidden="true" /> {ui.live.start}
+              </button>
+            )}
           </div>
+          </>
+          )}
 
           {/* typing */}
           {showKeyboard || !('MediaRecorder' in window) || (currentField && ['mobile_in', 'pincode', 'aadhaar', 'number', 'email', 'pan', 'ifsc'].includes(currentField.kind)) ? (
@@ -609,5 +721,42 @@ function ReviewList({
         ))}
       </ul>
     </section>
+  )
+}
+
+function LivePanel({ state, level, heard, copy, onEnd }: {
+  state: LiveState
+  level: number
+  heard: string
+  copy: { hint: string; end: string; connecting: string; listening: string; thinking: string; speaking: string; you: string }
+  onEnd: () => void
+}) {
+  const label = state === 'connecting' ? copy.connecting : state === 'thinking' ? copy.thinking : state === 'speaking' ? copy.speaking : copy.listening
+  const tone = state === 'speaking' ? 'bg-brand' : state === 'thinking' ? 'bg-amber-500' : state === 'connecting' ? 'bg-muted' : 'bg-success'
+  const ring = state === 'listening' ? 1 + Math.min(0.35, level * 0.6) : 1
+  return (
+    <div className="mt-6 flex flex-col items-center" aria-live="polite">
+      <div className="relative grid h-36 w-36 place-items-center">
+        <span className={`absolute inset-0 rounded-full ${tone} opacity-20 transition-transform duration-100`} style={{ transform: `scale(${ring})` }} aria-hidden="true" />
+        {state === 'speaking' && <span className={`absolute inset-2 animate-ping rounded-full ${tone} opacity-25`} aria-hidden="true" />}
+        <span className={`relative grid h-28 w-28 place-items-center rounded-full text-white shadow-lg ${tone}`}>
+          <AudioLines className={`h-12 w-12 ${state === 'connecting' || state === 'thinking' ? 'animate-pulse' : ''}`} aria-hidden="true" />
+        </span>
+      </div>
+      <p className="mt-3 text-lg font-semibold text-ink">{label}</p>
+      {heard && state === 'listening' && (
+        <p className="mt-1 max-w-md text-center text-base text-muted">
+          {copy.you}: “{heard}”
+        </p>
+      )}
+      <p className="mt-2 max-w-md text-center text-sm text-muted">{copy.hint}</p>
+      <button
+        type="button"
+        onClick={onEnd}
+        className="mt-4 inline-flex min-h-12 items-center gap-2 rounded-full bg-danger px-5 text-base font-semibold text-white hover:opacity-90"
+      >
+        <PhoneOff className="h-5 w-5" aria-hidden="true" /> {copy.end}
+      </button>
+    </div>
   )
 }

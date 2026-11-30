@@ -23,6 +23,7 @@ export type UiCopy = {
     resumeButton: string
   }
   guided: {
+    live: { start: string; hint: string; end: string; connecting: string; listening: string; thinking: string; speaking: string; ended: string; you: string; errMic: string; errOff: string; errBusy: string; errConnect: string }
     step: string // "Step {n} of {total}"
     speak: string
     stop: string
@@ -84,6 +85,7 @@ export const uiCopy: Record<Language, UiCopy> = {
       resumeButton: 'Continue',
     },
     guided: {
+      live: { start: 'Talk live', hint: 'Talk naturally, like a phone call. You can interrupt me any time.', end: 'End live talk', connecting: 'Connecting…', listening: 'Listening — just talk', thinking: 'Checking your answer…', speaking: 'Speaking — talk to interrupt', ended: 'Live talk ended. Tap the mic or Talk live to continue.', you: 'You', errMic: 'Please allow the microphone to use Live talk.', errOff: 'Live talk is not switched on for this site yet. Use the mic button below.', errBusy: 'Live talk is busy right now. Please use the mic button below.', errConnect: 'Could not start Live talk. Please use the mic button below.' },
       step: 'Question {n} of {total}',
       speak: 'Speak',
       stop: 'Stop',
@@ -143,6 +145,7 @@ export const uiCopy: Record<Language, UiCopy> = {
       resumeButton: 'కొనసాగించు',
     },
     guided: {
+      live: { start: 'ఫోన్‌లా మాట్లాడండి', hint: 'ఫోన్‌లో మాట్లాడినట్లే సహజంగా మాట్లాడండి. నేను మాట్లాడుతున్నప్పుడు కూడా మీరు మధ్యలో మాట్లాడవచ్చు.', end: 'లైవ్ సంభాషణ ఆపండి', connecting: 'కలుపుతున్నాను…', listening: 'వింటున్నాను — మాట్లాడండి', thinking: 'మీ సమాధానం చూస్తున్నాను…', speaking: 'మాట్లాడుతున్నాను — ఆపడానికి మాట్లాడండి', ended: 'లైవ్ సంభాషణ ముగిసింది. కొనసాగించడానికి మైక్ లేదా ఫోన్‌లా మాట్లాడండి నొక్కండి.', you: 'మీరు', errMic: 'లైవ్ సంభాషణ కోసం మైక్రోఫోన్‌కు అనుమతి ఇవ్వండి.', errOff: 'ఈ సైట్‌లో లైవ్ సంభాషణ ఇంకా ఆన్ చేయలేదు. కింద మైక్ బటన్ వాడండి.', errBusy: 'లైవ్ సంభాషణ ఇప్పుడు బిజీగా ఉంది. కింద మైక్ బటన్ వాడండి.', errConnect: 'లైవ్ సంభాషణ మొదలుపెట్టలేకపోయాను. కింద మైక్ బటన్ వాడండి.' },
       step: '{total} లో {n}వ ప్రశ్న',
       speak: 'మాట్లాడండి',
       stop: 'ఆపు',
@@ -202,6 +205,7 @@ export const uiCopy: Record<Language, UiCopy> = {
       resumeButton: 'जारी रखें',
     },
     guided: {
+      live: { start: 'फ़ोन की तरह बात करें', hint: 'फ़ोन पर बात करने की तरह आराम से बोलिए। मेरे बोलते समय भी आप बीच में बोल सकते हैं।', end: 'लाइव बातचीत बंद करें', connecting: 'जोड़ रहा हूँ…', listening: 'सुन रहा हूँ — बोलिए', thinking: 'आपका जवाब देख रहा हूँ…', speaking: 'बोल रहा हूँ — रोकने के लिए बोलिए', ended: 'लाइव बातचीत खत्म हुई। जारी रखने के लिए माइक या फ़ोन की तरह बात करें दबाइए।', you: 'आप', errMic: 'लाइव बातचीत के लिए माइक्रोफ़ोन की अनुमति दीजिए।', errOff: 'इस साइट पर लाइव बातचीत अभी चालू नहीं है। नीचे माइक बटन इस्तेमाल करें।', errBusy: 'लाइव बातचीत अभी व्यस्त है। नीचे माइक बटन इस्तेमाल करें।', errConnect: 'लाइव बातचीत शुरू नहीं हो सकी। नीचे माइक बटन इस्तेमाल करें।' },
       step: '{total} में से सवाल {n}',
       speak: 'बोलिए',
       stop: 'रोकें',

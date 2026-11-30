@@ -1,4 +1,5 @@
 import type { Env, UserRecord } from './types'
+import { liveConfig, liveToken } from './live'
 import { fail, handleErrors, json, readJson, sessionCookie } from './http'
 import { createSession, currentUser, guestUser, hashPassword, publicUser, sessionHeader, verifyPassword } from './auth'
 import { chat, chatJsonMessages, providerStatus, transcribeAudio, type ChatMessage } from './ai'
@@ -1821,6 +1822,8 @@ async function routeApi(request: Request, env: Env, path: string): Promise<Respo
   if (path === 'auth/me' && request.method === 'GET') return me(request, env)
   if (path === 'auth/profile' && request.method === 'PATCH') return updateProfile(request, env)
   if (path === 'speech/transcribe' && request.method === 'POST') return transcribe(request, env)
+  if (path === 'live/config' && request.method === 'GET') return liveConfig(env)
+  if (path === 'live/token' && request.method === 'POST') return liveToken(request, env)
   if (path === 'assistant' && request.method === 'POST') return assistant(request, env)
 
   const user = await currentUser(env, request)

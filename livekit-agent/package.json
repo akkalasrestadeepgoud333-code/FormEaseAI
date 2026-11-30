@@ -1,0 +1,22 @@
+{
+  "name": "formease-livekit-agent",
+  "private": true,
+  "version": "1.0.0",
+  "description": "FormEase voice agent on LiveKit: listens, speaks, and lets the FormEase form engine decide every reply.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "npm run build && node dist/agent.js dev",
+    "start": "node dist/agent.js start",
+    "download-files": "node dist/agent.js download-files",
+    "test": "npm run build && node dist/agent.test.js"
+  },
+  "dependencies": {
+    "@livekit/agents": "^1.11.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  },
+  "engines": { "node": ">=20" }
+}

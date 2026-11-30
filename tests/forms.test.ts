@@ -1,11 +1,11 @@
 // Run with: npm test
 // Unit tests for the shared form engine (no network, no AI model needed).
 import { digitsFrom, parseAnswer, parseDateValue, parseYesNo, verhoeffValid, matchOptions } from '../shared/forms/parse'
-import { deterministicTurn, detectCommand, nextField, parseFor, progressOf, startTurn, visibleFields } from '../shared/forms/engine'
-import { detectFormRequest, findTemplate } from '../shared/forms/templates'
+import { deterministicTurn, detectCommand, fieldOptions, nextField, parseFor, progressOf, startTurn, visibleFields } from '../shared/forms/engine'
+import { detectFormRequest, findTemplate, FORM_TRIGGERS } from '../shared/forms/templates'
 import { detectEmotion } from '../shared/forms/emotion'
 import { correctPlaces } from '../shared/forms/places'
-import type { Lang, Values } from '../shared/forms/types'
+import type { FormField, Lang, Values } from '../shared/forms/types'
 
 let passed = 0
 let failed = 0
@@ -336,6 +336,69 @@ eq('detect: fee question is not a request', detectFormRequest('what is the aadha
   eq('place: leaves colony names', correctPlaces('Road number 5, Sri Ram colony, Indira nagar'), 'Road number 5, Sri Ram colony, Indira nagar')
   eq('place: PIN post office first', parseFor(field('village_town_city'), 'kondapoor', { _post_offices: '["KONDAPUR"]' } as Values), { ok: true, value: 'KONDAPUR' })
   eq('place: name field untouched', parseAnswer(field('first_name') ?? aadhaar.fields.find((f) => f.kind === 'name')!, 'Hyderbat Rao').ok, true)
+}
+
+// --- Hindi / Telugu number words, proof questions, "yes" is not a name, details for other questions
+eq('date: hindi words', parseDateValue('पंद्रह अगस्त उन्नीस सौ पचानवे'), '1995-08-15')
+eq('date: hindi 2002', parseDateValue('पंद्रह अगस्त दो हज़ार दो'), '2002-08-15')
+eq('date: telugu words', parseDateValue('పదిహేను ఆగస్టు పందొమ్మిది వందల తొంభై ఐదు'), '1995-08-15')
+eq('date: telugu 2022', parseDateValue('ఇరవై ఒకటి మార్చి రెండు వేల ఇరవై రెండు'), '2022-03-21')
+{
+  const proof = aadhaar.fields.find((f) => f.id === 'dob_type')!
+  eq('proof: hindi have', parseAnswer(proof, 'मेरे पास जन्म प्रमाण पत्र है'), { ok: true, value: 'Verified' })
+  eq('proof: hindi have not', parseAnswer(proof, 'मेरे पास जन्म प्रमाण पत्र नहीं है'), { ok: true, value: 'Declared' })
+  eq("proof: english don't have", parseAnswer(proof, "i don't have any certificate"), { ok: true, value: 'Declared' })
+  eq('proof: telugu have not', parseAnswer(proof, 'నా దగ్గర సర్టిఫికెట్ లేదు'), { ok: true, value: 'Declared' })
+  const name = aadhaar.fields.find((f) => f.id === 'full_name')!
+  eq('"yes" is not a name', parseAnswer(name, 'yes').ok, false)
+  eq('"okay" is not a place', parseAnswer(aadhaar.fields.find((f) => f.id === 'village_town_city')!, 'okay').ok, false)
+  const base = { purpose: 'Update', update_fields: 'Address' }
+  const wrongMoment = deterministicTurn({ template: aadhaar, values: { purpose: 'Enrolment', resident_status: 'Resident Indian', full_name: 'RAVI', gender: 'Male', date_of_birth: '1995-08-15', dob_type: 'Declared' }, message: 'my email is ravi at gmail dot com', lang: 'en', current: 'mobile' })
+  eq('other question: email kept', wrongMoment.values.email, 'ravi@gmail.com')
+  eq('other question: still asks mobile', wrongMoment.current, 'mobile')
+  void base
+}
+
+// --- simulated person: every form, start to finish, in all three languages
+{
+  const SAY: Record<Lang, Record<string, string>> = {
+    en: { name: 'ravi kumar reddy', date: '15 august 1995', mobile: 'my mobile number is 98480 12345', email: 'ravi kumar at gmail dot com', pin: '509375', aadhaar: '2345 6789 0124', pan: 'ABCDE1234F', ifsc: 'SBIN0001234', num: '80000', yes: 'yes', place: 'its achampet', text: 'house number 4 56 gandhi nagar' },
+    te: { name: 'నా పేరు రవి కుమార్', date: 'పదిహేను ఆగస్టు పందొమ్మిది వందల తొంభై ఐదు', mobile: 'తొమ్మిది ఎనిమిది నాలుగు ఎనిమిది సున్నా ఒకటి రెండు మూడు నాలుగు ఐదు', email: 'ravi at gmail dot com', pin: '509375', aadhaar: '2345 6789 0124', pan: 'ABCDE1234F', ifsc: 'SBIN0001234', num: '80000', yes: 'అవును', place: 'అచ్చంపేట', text: 'ఇంటి నంబర్ 4 56 గాంధీ నగర్' },
+    hi: { name: 'मेरा नाम रवि कुमार है', date: 'पंद्रह अगस्त उन्नीस सौ पचानवे', mobile: 'नौ आठ चार आठ शून्य एक दो तीन चार पाँच', email: 'ravi at gmail dot com', pin: '509375', aadhaar: '2345 6789 0124', pan: 'ABCDE1234F', ifsc: 'SBIN0001234', num: '80000', yes: 'हाँ', place: 'अचम्पेट', text: 'मकान नंबर 4 56 गांधी नगर' },
+  }
+  const answerFor = (f: FormField, values: Values, lang: Lang): string => {
+    const s = SAY[lang]
+    if (values[`_pending_${f.id}`]) return s.yes
+    switch (f.kind) {
+      case 'name': return s.name
+      case 'date_past': return s.date
+      case 'mobile_in': return s.mobile
+      case 'email': return s.email
+      case 'pincode': return s.pin
+      case 'aadhaar': return s.aadhaar
+      case 'pan': return s.pan
+      case 'ifsc': return s.ifsc
+      case 'number': return /year|copies|count|members|age/.test(f.id) ? '3' : s.num
+      case 'yesno': case 'consent': return s.yes
+      case 'choice': case 'multi': return fieldOptions(f, values, lang)[0]?.label ?? s.yes
+      default: return /village|town|city|district|mandal|place|post_office|state/.test(f.id) ? s.place : s.text
+    }
+  }
+  for (const key of Object.keys(FORM_TRIGGERS)) {
+    for (const lang of ['en', 'te', 'hi'] as Lang[]) {
+      const template = findTemplate(key)!
+      let turn = startTurn(template, {}, lang)
+      let values = turn.values
+      let current = turn.current
+      for (let n = 0; current && n < 120; n += 1) {
+        const field = template.fields.find((f) => f.id === current)!
+        turn = deterministicTurn({ template, values, message: answerFor(field, values, lang), lang, current, voice: true })
+        values = turn.values
+        current = turn.current
+      }
+      eq(`simulated person completes ${key} (${lang})`, current, null)
+    }
+  }
 }
 
 eq('next field initial', nextField(aadhaar, {})?.id, 'purpose')

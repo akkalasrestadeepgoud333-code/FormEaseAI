@@ -259,8 +259,8 @@ const AADHAAR: FormTemplate = {
       ),
       why: L('With a document, the date is marked "Verified". Without one it is "Declared", and some services may ask for proof later.', 'పత్రం ఉంటే తేదీ "ధృవీకరించబడింది" అని, లేకపోతే "ప్రకటించబడింది" అని నమోదు అవుతుంది.', 'दस्तावेज़ हो तो तारीख "सत्यापित" और न हो तो "घोषित" दर्ज होती है।'),
       options: [
-        opt('Verified', L('Yes — Verified (I have proof)', 'అవును — ధృవీకరించబడింది (రుజువు ఉంది)', 'हाँ — सत्यापित (प्रमाण है)'), ['yes', 'have', 'i have', 'yeah', 'haan', 'avunu', 'అవును', 'ఉంది', 'हाँ', 'हां']),
-        opt('Declared', L('No — Declared (no proof)', 'లేదు — ప్రకటించబడింది (రుజువు లేదు)', 'नहीं — घोषित (प्रमाण नहीं)'), ['no', "don't have", 'nahi', 'ledu', 'లేదు', 'నో', 'नहीं', 'ना']),
+        opt('Verified', L('Yes — Verified (I have proof)', 'అవును — ధృవీకరించబడింది (రుజువు ఉంది)', 'हाँ — सत्यापित (प्रमाण है)'), ['yes', 'have', 'i have', 'yeah', 'haan', 'avunu', 'అవును', 'ఉంది', 'हाँ', 'हां', 'certificate', 'proof', 'document', 'i have proof', 'సర్టిఫికెట్', 'పత్రం', 'రుజువు', 'प्रमाण पत्र', 'प्रमाण', 'सर्टिफिकेट', 'दस्तावेज़', 'दस्तावेज', 'मेरे पास', 'है']),
+        opt('Declared', L('No — Declared (no proof)', 'లేదు — ప్రకటించబడింది (రుజువు లేదు)', 'नहीं — घोषित (प्रमाण नहीं)'), ['no', "don't have", 'nahi', 'ledu', 'లేదు', 'నో', 'नहीं', 'ना', 'no proof', 'not have', 'నా దగ్గర లేదు', 'नहीं है']),
       ],
     },
     mobile({

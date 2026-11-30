@@ -144,13 +144,13 @@ async function openAiCompatible(
 /** Multi-turn chat with automatic provider fallback. Throws only when every provider failed. */
 export async function chat(env: Env, messages: ChatMessage[], options: ChatOptions = {}): Promise<ChatResult> {
   const errors: string[] = []
-  const attempts: Array<{ name: string; run: () => Promise<string> }> = []
+  const attempts: Array<{ name: string; run: (opts: ChatOptions) => Promise<string> }> = []
   if (env.GEMINI_API_KEY) {
     // Free-tier Flash models; if Google renames one, the next is tried automatically.
     for (const model of geminiModels(env)) {
       attempts.push({
         name: `gemini:${model}`,
-        run: () => openAiCompatible('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', env.GEMINI_API_KEY!, model, messages, options),
+        run: (opts) => openAiCompatible('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', env.GEMINI_API_KEY!, model, messages, opts),
       })
     }
   }
@@ -158,16 +158,16 @@ export async function chat(env: Env, messages: ChatMessage[], options: ChatOptio
     const model = env.GROQ_MODEL || 'llama-3.3-70b-versatile'
     attempts.push({
       name: `groq:${model}`,
-      run: () => openAiCompatible('https://api.groq.com/openai/v1/chat/completions', env.GROQ_API_KEY!, model, messages, options),
+      run: (opts) => openAiCompatible('https://api.groq.com/openai/v1/chat/completions', env.GROQ_API_KEY!, model, messages, opts),
     })
   }
   for (const model of workersModels(env)) {
     attempts.push({
       name: model,
-      run: async () => {
+      run: async (opts) => {
         const result = await withTimeout(
-          runAi(env, model, { messages, max_tokens: options.maxTokens ?? 600, temperature: options.temperature ?? 0.3 }),
-          options.timeoutMs ?? 15000,
+          runAi(env, model, { messages, max_tokens: opts.maxTokens ?? 600, temperature: opts.temperature ?? 0.3 }),
+          opts.timeoutMs ?? 15000,
           model,
         )
         return modelText(result)
@@ -178,12 +178,18 @@ export async function chat(env: Env, messages: ChatMessage[], options: ChatOptio
   const startedAt = Date.now()
   for (const attempt of attempts) {
     if (coolingDown(attempt.name)) continue
-    if (options.deadlineMs && Date.now() - startedAt > options.deadlineMs) {
-      errors.push('deadline reached')
-      break
+    // Never let the whole AI step run past the deadline: each try only gets the time that is left.
+    let attemptOptions = options
+    if (options.deadlineMs) {
+      const remaining = options.deadlineMs - (Date.now() - startedAt)
+      if (remaining < 1200) {
+        errors.push('deadline reached')
+        break
+      }
+      attemptOptions = { ...options, timeoutMs: Math.min(options.timeoutMs ?? remaining, remaining) }
     }
     try {
-      const text = stripThinking(await attempt.run())
+      const text = stripThinking(await attempt.run(attemptOptions))
       if (!text) throw new Error('empty response')
       if (options.json) extractJson(text) // throws if not JSON, so we try the next model
       lastError.delete(attempt.name)

@@ -5,6 +5,10 @@ export interface Env {
   /** Optional free Google AI Studio key: `npx wrangler secret put GEMINI_API_KEY` */
   GEMINI_API_KEY?: string
   GEMINI_MODEL?: string
+  /** Talk live (LiveKit Cloud, free Build plan): `setup-livekit.bat` saves these as secrets */
+  LIVEKIT_URL?: string
+  LIVEKIT_API_KEY?: string
+  LIVEKIT_API_SECRET?: string
   /** Optional free Groq key: `npx wrangler secret put GROQ_API_KEY` */
   GROQ_API_KEY?: string
   GROQ_MODEL?: string

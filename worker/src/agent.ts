@@ -255,7 +255,7 @@ export async function formTurn(env: Env, req: FormTurnRequest): Promise<TurnResu
       content: `${contextBlock(template, req.values, current, lang, req.notes ?? '')}\n\nPERSON SAID: "${req.message.slice(0, 800)}"`,
     })
     // A voice conversation can't wait 10-20 s. Short replies, one fast try, then the rules answer.
-    const result = await chatJsonMessages<ModelTurn>(env, messages, { maxTokens: 260, temperature: 0.2, timeoutMs: 5500, deadlineMs: 6000 })
+    const result = await chatJsonMessages<ModelTurn>(env, messages, { maxTokens: 380, temperature: 0.2, timeoutMs: 5000, deadlineMs: 6000 })
     model = result.data && typeof result.data === 'object' ? result.data : {}
     modelName = result.model
   } catch (error) {

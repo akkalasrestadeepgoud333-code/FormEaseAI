@@ -625,15 +625,32 @@ function extraDetails(template: FormTemplate, values: Values, answered: FormFiel
     } else if (field.kind === 'mobile_in' && answered.kind !== 'mobile_in') {
       const match = /(?:\+?91[\s-]?)?([6-9]\d{4}[\s-]?\d{5})\b/.exec(message)
       if (match) found.push({ field, value: match[1].replace(/\D/g, '') })
-    } else if (field.kind === 'email' && /@|at the rate/i.test(message)) {
+    } else if (field.kind === 'email' && /@|at the rate|\bat\b.*\bdot\b/i.test(message)) {
       const email = /[\w.%+-]+@[\w.-]+\.[a-z]{2,}/i.exec(message)
-      if (email) {
-        const parsed = parseEmail(email[0])
-        if (parsed.ok) found.push({ field, value: parsed.value })
-      }
+      // spoken: "my email is ravi at gmail dot com"
+      const spoken = /(?:e-?mail|mail id|gmail)[^a-z0-9]*(?:id\s*)?(?:is\s*)?(.+)$/i.exec(message)?.[1] ?? message
+      const parsed = parseEmail(email ? email[0] : spoken)
+      if (parsed.ok) found.push({ field, value: parsed.value })
     }
   }
   return found
+}
+
+const LABELLED: Partial<Record<FormField['kind'], RegExp>> = {
+  mobile_in: /\b(mobile|phone|cell|contact)\b|మొబైల్|ఫోన్|मोबाइल|फ़ोन|फोन/iu,
+  email: /@|\b(e-?mail|gmail|mail id)\b|ఈమెయిల్|ईमेल/iu,
+  date_past: /\b(born|birth|dob|date of birth)\b|పుట్టిన|జన్మ|जन्म/iu,
+}
+
+/** Clearly labelled details meant for a different question than the one being asked. */
+function answersForOtherFields(template: FormTemplate, values: Values, asked: FormField, message: string): Array<{ field: FormField; value: string }> {
+  const digitQuestion = ['aadhaar', 'mobile_in', 'pincode', 'number'].includes(asked.kind)
+  return extraDetails(template, values, asked, message).filter(({ field }) => {
+    const label = LABELLED[field.kind]
+    if (!label || !label.test(message)) return false
+    // A bare number while we asked for a number is a wrong answer to *this* question, not another one.
+    return !(digitQuestion && field.kind !== 'email' && !label.test(message))
+  })
 }
 
 export function currentFieldOf(input: Pick<TurnInput, 'template' | 'values' | 'current'>): FormField | null {
@@ -756,6 +773,21 @@ export function deterministicTurn(input: TurnInput): TurnResult {
   }
   if (repairCandidates(field, input.message, values).length === 1) {
     return failedAnswerTurn({ ...base, values, field, message: input.message, parsed })
+  }
+  // The right detail at the wrong moment ("my mobile is 98480 12345" while we asked for Aadhaar):
+  // keep it in its own field, then ask the current question again.
+  const elsewhere = answersForOtherFields(template, values, field, input.message)
+  if (elsewhere.length) {
+    let next = values
+    for (const extra of elsewhere) next = setValue(next, extra.field, extra.value)
+    return compose({
+      ...base,
+      values: next,
+      intent: 'provide_field',
+      acks: elsewhere,
+      updates: elsewhere.map((e) => ({ field: e.field.id, value: e.value, display: displayValue(e.field, e.value, lang) })),
+      forceField: field,
+    })
   }
   if (isEmotionalAside(emotion, input.message)) {
     // "I'm scared I'll get it wrong" is a feeling, not a wrong answer: reassure and ask again.

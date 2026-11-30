@@ -254,8 +254,65 @@ function fullYear(y: number): number {
 }
 
 /** Understands 15/08/1995, 1995-08-15, 15081995, "15 August 1995", "fifteenth of august nineteen ninety five", "15 अगस्त 1995", "15 ఆగస్టు 1995". */
+// Hindi and Telugu number words, for dates said in words:
+// "पंद्रह अगस्त उन्नीस सौ पचानवे" / "పదిహేను ఆగస్టు పందొమ్మిది వందల తొంభై ఐదు" → 15 August 1995.
+const HINDI_NUMBERS: Record<string, number> = Object.fromEntries(
+  [
+    'एक', 'दो', 'तीन', 'चार', 'पाँच', 'छह', 'सात', 'आठ', 'नौ', 'दस', 'ग्यारह', 'बारह', 'तेरह', 'चौदह', 'पंद्रह', 'सोलह', 'सत्रह', 'अठारह', 'उन्नीस', 'बीस',
+    'इक्कीस', 'बाईस', 'तेईस', 'चौबीस', 'पच्चीस', 'छब्बीस', 'सत्ताईस', 'अट्ठाईस', 'उनतीस', 'तीस', 'इकतीस', 'बत्तीस', 'तैंतीस', 'चौंतीस', 'पैंतीस', 'छत्तीस', 'सैंतीस', 'अड़तीस', 'उनतालीस', 'चालीस',
+    'इकतालीस', 'बयालीस', 'तैंतालीस', 'चवालीस', 'पैंतालीस', 'छियालीस', 'सैंतालीस', 'अड़तालीस', 'उनचास', 'पचास', 'इक्यावन', 'बावन', 'तिरपन', 'चौवन', 'पचपन', 'छप्पन', 'सत्तावन', 'अट्ठावन', 'उनसठ', 'साठ',
+    'इकसठ', 'बासठ', 'तिरसठ', 'चौंसठ', 'पैंसठ', 'छियासठ', 'सड़सठ', 'अड़सठ', 'उनहत्तर', 'सत्तर', 'इकहत्तर', 'बहत्तर', 'तिहत्तर', 'चौहत्तर', 'पचहत्तर', 'छिहत्तर', 'सतहत्तर', 'अठहत्तर', 'उन्यासी', 'अस्सी',
+    'इक्यासी', 'बयासी', 'तिरासी', 'चौरासी', 'पचासी', 'छियासी', 'सत्तासी', 'अट्ठासी', 'नवासी', 'नब्बे', 'इक्यानवे', 'बानवे', 'तिरानवे', 'चौरानवे', 'पचानवे', 'छियानवे', 'सत्तानवे', 'अट्ठानवे', 'निन्यानवे',
+  ].map((word, index) => [word, index + 1]),
+)
+Object.assign(HINDI_NUMBERS, { 'पांच': 5, 'छः': 6, 'छे': 6, 'पन्द्रह': 15, 'अठाईस': 28, 'इकत्तीस': 31, 'उनासी': 79 })
+const TELUGU_NUMBERS: Record<string, number> = {
+  'ఒకటి': 1, 'ఒక': 1, 'రెండు': 2, 'మూడు': 3, 'నాలుగు': 4, 'ఐదు': 5, 'అయిదు': 5, 'ఆరు': 6, 'ఏడు': 7, 'ఎనిమిది': 8, 'తొమ్మిది': 9,
+  'పది': 10, 'పదకొండు': 11, 'పన్నెండు': 12, 'పదమూడు': 13, 'పద్నాలుగు': 14, 'పదిహేను': 15, 'పదహారు': 16, 'పదిహేడు': 17, 'పద్దెనిమిది': 18, 'పందొమ్మిది': 19,
+  'ఇరవై': 20, 'ముప్పై': 30, 'ముప్ఫై': 30, 'నలభై': 40, 'యాభై': 50, 'అరవై': 60, 'డెబ్బై': 70, 'ఎనభై': 80, 'తొంభై': 90,
+}
+const NUMBER_SCALES: Record<string, number> = {
+  'सौ': 100, 'हज़ार': 1000, 'हजार': 1000, 'వంద': 100, 'వందల': 100, 'వందలు': 100, 'నూరు': 100, 'వేల': 1000, 'వేలు': 1000, 'వెయ్యి': 1000,
+}
+
+function indicNumber(token: string): number | undefined {
+  // ordinal endings: "పదిహేనవ" (15th), "पंद्रहवीं"
+  const bare = token.replace(/(?:వ|వది|वाँ|वां|वीं|वी)$/u, '')
+  return HINDI_NUMBERS[token] ?? TELUGU_NUMBERS[token] ?? HINDI_NUMBERS[bare] ?? TELUGU_NUMBERS[bare]
+}
+
+/** Replaces runs of Hindi/Telugu number words with digits: "उन्नीस सौ पचानवे" → "1995". */
+export function indicNumbersToDigits(text: string): string {
+  const out: string[] = []
+  let total = 0
+  let current = 0
+  let inNumber = false
+  const flush = () => {
+    if (inNumber) out.push(String(total + current))
+    total = 0
+    current = 0
+    inNumber = false
+  }
+  for (const token of text.split(/\s+/)) {
+    const value = indicNumber(token)
+    const scale = NUMBER_SCALES[token]
+    if (value !== undefined) {
+      current += value
+      inNumber = true
+    } else if (scale !== undefined && inNumber) {
+      total += (current || 1) * scale
+      current = 0
+    } else {
+      flush()
+      out.push(token)
+    }
+  }
+  flush()
+  return out.join(' ')
+}
+
 export function parseDateValue(raw: string): string | null {
-  const value = clean(raw).toLowerCase()
+  const value = indicNumbersToDigits(clean(raw).toLowerCase())
   let m = /(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(value)
   if (m) return isoDate(Number(m[1]), Number(m[2]), Number(m[3]))
   m = /(\d{1,2})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{2,4})/.exec(value)
@@ -435,6 +492,9 @@ export function joinSpelledLetters(text: string): string {
   return out.join(' ')
 }
 
+/** "yes", "ok", "hmm" are replies to the agent, never a name, village or post office. */
+const NOT_AN_ANSWER = /^(?:yes|yeah|yup|yep|no|nope|ok|okay|k|hmm+|um+|uh+|haan|han|ha|ji|avunu|ledu|sare|sari|theek hai|ठीक है|हाँ|हां|नहीं|जी|అవును|లేదు|సరే|sure|right|correct|done|next|continue|hello|hi|hey|thank you|thanks)[.!?]*$/iu
+
 export function parseName(raw: string): ParseResult {
   let value = joinSpelledLetters(clean(raw)).replace(/[.!?,;:]+$/g, '').trim()
   for (const re of NAME_PREFIXES) value = value.replace(re, '')
@@ -443,7 +503,7 @@ export function parseName(raw: string): ParseResult {
   // "Ravi Kumar and I was born in 1990" -> keep only the name part
   value = value.split(/\s*(?:,|;|\.\s|\band\b|\bi was\b|\bi am\b|\bborn\b|\bmy\b|\bfrom\b|\bage\b|\baged\b|\bphone\b|\bmobile\b|\bలో\b|\bమరియు\b|\bపుట్టాను\b|\bऔर\b|\bमेरी\b|\bजन्म\b)\s*/iu)[0]
   value = value.replace(/\s+/g, ' ').trim()
-  if (!value) return { ok: false, error: 'empty', errorType: 'empty' }
+  if (!value || NOT_AN_ANSWER.test(value)) return { ok: false, error: 'empty', errorType: 'empty' }
   if (/\d/.test(value)) return { ok: false, error: 'name_digits', errorType: 'name_digits' }
   if (value.split(' ').length > 6) return { ok: false, error: 'name_long', errorType: 'name_long' }
   value = value.replace(/[^\p{L}\p{M}\s.'-]/gu, '').trim()
@@ -579,7 +639,15 @@ export function parseAnswer(
       return { ok: true, value: digits }
     }
     case 'choice': {
-      const matches = matchOptions(text, field.options ?? [])
+      const options = field.options ?? []
+      // Two-option yes/no questions ("Do you have proof?"): "I don't have a certificate" must be No
+      // even though it contains the word "certificate".
+      const yesNoOptions = options.length === 2 && options[0].synonyms?.includes('yes') && options[1].synonyms?.includes('no')
+      if (yesNoOptions) {
+        const answer = parseYesNo(text)
+        if (answer === 'No') return { ok: true, value: options[1].value }
+      }
+      const matches = matchOptions(text, options)
       if (matches.length !== 1) {
         // a model may already send the exact option value
         const exact = (field.options ?? []).find((o) => o.value.toLowerCase() === text.toLowerCase())
@@ -612,7 +680,7 @@ export function parseAnswer(
     case 'text':
     default: {
       let value = stripLeadIn(text)
-      if (!value) return { ok: false, error: 'empty', errorType: 'empty' }
+      if (!value || NOT_AN_ANSWER.test(value)) return { ok: false, error: 'empty', errorType: 'empty' }
       // Speech-to-text spells place names by sound ("Hyderbat"); put the real name back.
       const mode = placeMode(field.id)
       if (mode) value = correctPlaces(value, { loose: mode === 'only', extra: knownPlaces })

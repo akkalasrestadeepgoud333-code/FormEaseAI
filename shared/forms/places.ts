@@ -61,7 +61,7 @@ const TOWNS = [
   'Jodhpur', 'Udaipur', 'Kota', 'Gwalior', 'Jabalpur', 'Aurangabad', 'Solapur', 'Hubballi', 'Mangaluru', 'Belagavi',
   'Kalaburagi', 'Bidar', 'Raichur', 'Ballari', 'Panaji', 'Srinagar', 'Jammu', 'Shimla', 'Gaya', 'Durgapur',
   'Asansol', 'Siliguri', 'Cuttack', 'Rourkela', 'Vellore', 'Salem', 'Tiruchirappalli', 'Tirunelveli', 'Kozhikode',
-  'Thrissur', 'Hosur', 'Gandhinagar', 'Rajkot', 'Bhavnagar', 'Jamnagar', 'Chandrapur', 'Nanded', 'Latur',
+  'Thrissur', 'Hosur', 'Rajkot', 'Bhavnagar', 'Jamnagar', 'Chandrapur', 'Nanded', 'Latur',
 ]
 
 /** All known places, longest first so "East Godavari" wins over "Godavari". */
